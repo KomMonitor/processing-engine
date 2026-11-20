@@ -62,9 +62,12 @@ exports.open = async function(code, scriptId, principal) {
           const size = readArguments[message.method];
           if (size === undefined || !Array.isArray(message.args)) throw contexts.failure(403, 'Unsupported script read');
           return fetcher[message.method](...message.args.slice(0, size), principal);
-        });
+        }, true);
         send({ kind: 'readResult', id: message.id, value });
-      } catch (_) { send({ kind: 'readResult', id: message.id, error: 'Script data request failed' }); }
+      } catch (_) {
+        contexts.withExecution(job, principal, () => contexts.invalidate());
+        send({ kind: 'readResult', id: message.id, error: 'Script data request failed' });
+      }
       return;
     }
     if (message.kind === 'result') {

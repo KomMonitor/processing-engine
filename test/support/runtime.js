@@ -73,7 +73,7 @@ const result=structuredClone(units); result.features[0].properties.secretVisible
 const scripts = { standard: standardScript, custom: customScript, dynamic: dynamicScript, environment: environmentScript };
 process.env.PE_ALLOWED_SCRIPT_DIGESTS = JSON.stringify(Object.fromEntries(Object.entries(scripts).map(([id, code]) => [id, createHash('sha256').update(code).digest('hex')])));
 
-async function fixture() {
+async function fixture(options = {}) {
   for (const queue of queues.values()) { queue.jobs.clear(); queue.serialized = []; }
   for (const [token, sub] of [['token-a', 'A'], ['token-a-fresh', 'A'], ['token-b', 'B'], ['technical-token', 'technical-subject']]) {
     tokens.set(token, { active: true, sub, exp: Math.floor(Date.now() / 1000) + 600, realm_access: { roles: ['configured-service-role'] } });
@@ -84,20 +84,65 @@ async function fixture() {
   const puts = [];
   const denied = new Set();
   const missingDates = new Set();
+  const generations = new Map();
+  const manifests = new Map();
+  let producerRequests = 0;
   const server = http.createServer(async (req, res) => {
     const token = (req.headers.authorization || '').replace(/^Bearer /, '');
     const info = tokens.get(token);
     calls.push({ method: req.method, path: req.url, token });
+    if (options.privateResult && req.url === '/realms/synthetic/protocol/openid-connect/token/introspect') {
+      let bytes = ''; for await (const chunk of req) bytes += chunk;
+      const form = new URLSearchParams(bytes);
+      if (form.get('client_id') !== 'kommonitor-private-result-pe' || form.get('client_secret') !== 'synthetic-own-producer-secret') {
+        res.writeHead(401); res.end('{}'); return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(tokens.get(form.get('token')) || { active: false })); return;
+    }
+    if (options.privateResult && req.url === '/realms/synthetic/protocol/openid-connect/token') {
+      producerRequests++;
+      let bytes = ''; for await (const chunk of req) bytes += chunk;
+      const form = new URLSearchParams(bytes);
+      if (options.redirectProducer) { res.writeHead(302, { Location: '/forbidden-redirect' }); res.end(); return; }
+      if (form.get('client_id') !== 'kommonitor-private-result-pe' || form.get('client_secret') !== 'synthetic-own-producer-secret'
+          || form.get('grant_type') !== 'client_credentials' || req.headers.authorization) {
+        res.writeHead(401); res.end('{}'); return;
+      }
+      const info = { active: true, sub: 'synthetic-producer-sub', exp: Math.floor(Date.now() / 1000) + 60,
+        iss: base + '/realms/synthetic', aud: ['synthetic-dm'], azp: 'kommonitor-private-result-pe',
+        resource_access: { 'synthetic-dm': { roles: ['private-result-producer'] } } };
+      options.mutateProducerInfo?.(info);
+      tokens.set('synthetic-parent-producer-token', info);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ access_token: 'synthetic-parent-producer-token', token_type: 'Bearer', expires_in: 60 })); return;
+    }
     if (!info?.active || info.exp * 1000 <= Date.now() || denied.has(req.url)) { res.writeHead(403); res.end('{}'); return; }
     const ids = grants[info.sub] || [];
     let body;
     if (req.method === 'PUT') {
       let bytes = ''; for await (const chunk of req) bytes += chunk;
-      puts.push({ subject: info.sub, body: JSON.parse(bytes), path: req.url }); body = {};
+      const data = JSON.parse(bytes);
+      const headers = { ...req.headers };
+      const error = options.checkPut?.({ body: data, headers, subject: info.sub, generations, manifests });
+      if (error) { res.writeHead(error); res.end('{}'); return; }
+      puts.push({ subject: info.sub, body: data, path: req.url, headers }); body = {};
+      if (options.privateResult && data.privateResult) {
+        const origin = data.privateResult;
+        generations.set(origin.targetSpatialUnitId, (generations.get(origin.targetSpatialUnitId) || 0) + 1);
+        const times = manifests.get(origin.targetSpatialUnitId) || new Map();
+        for (const time of origin.targetTimes) times.set(time.timestamp, time.sources);
+        manifests.set(origin.targetSpatialUnitId, times);
+      }
     } else if (req.url.startsWith('/process-scripts/')) body = scripts[decodeURIComponent(req.url.split('/')[2])] || 'exports.computeIndicator=()=>{throw Error("unbound")};';
     else if (req.url === '/spatial-units') body = [{ spatialUnitId: 'high', spatialUnitLevel: 'high' }, { spatialUnitId: 'low', spatialUnitLevel: 'low' }];
-    else if (req.url === '/indicators/target') body = { indicatorId: 'target', indicatorName: 'target', lowestSpatialUnitForComputation: 'low', applicableSpatialUnits: ['low', 'high'].map(id => ({ spatialUnitId: id, spatialUnitName: id, isPublic: false, ownerId: 'owner', permissions: ['bounded-readers'] })) };
-    else if (/^\/indicators\/[^/]+$/.test(req.url)) body = { indicatorId: req.url.split('/')[2], indicatorName: req.url.split('/')[2] };
+    else if (req.url === '/indicators/target') body = { indicatorId: 'target', indicatorName: 'target', lowestSpatialUnitForComputation: 'low',
+      isPublic: !options.privateResult, ownerId: 'owner', permissions: ['bounded-readers'],
+      applicableSpatialUnits: options.privateResult ? [...generations].map(([id, generation]) => ({ spatialUnitId: id, spatialUnitName: id, isPublic: false, ownerId: 'owner', permissions: ['bounded-readers'], privateResultGeneration: options.badAcknowledgement ? generation + 1 : generation, privateResultState: 'ACTIVE' }))
+      : ['low', 'high'].map(id => ({ spatialUnitId: id, spatialUnitName: id, isPublic: true, ownerId: 'owner', permissions: ['bounded-readers'] })) };
+    else if (/^\/indicators\/[^/]+$/.test(req.url)) body = { indicatorId: req.url.split('/')[2], indicatorName: req.url.split('/')[2],
+      applicableSpatialUnits: ['low','high'].map(spatialUnitId => ({ spatialUnitId, ...(options.derivedSource ? { privateResultGeneration: 3, privateResultState: 'ACTIVE' } : {}) })),
+      regionalReferenceValues: options.regionalMetadata ? [{ referenceValue: 900 }] : [] };
     else if (/^\/georesources\/[^/]+$/.test(req.url)) body = { georesourceId: req.url.split('/')[2], datasetName: 'poi' };
     else if (req.url.startsWith('/indicators/extra/')) body = fc(ids.map(id => feature(id, 3)));
     else if (req.url.includes('/high/')) body = fc([feature('K', ids.reduce((sum, id) => sum + values[id], 0))]);
@@ -110,14 +155,23 @@ async function fixture() {
         if (missingDates.has(req.url)) delete feature.properties['DATE_' + requestedDate];
       }
     }
-    res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(body));
+    const responseHeaders = { 'Content-Type': 'application/json' };
+    const concrete = req.url.match(/^\/indicators\/([^/]+)\/([^/]+)\//);
+    if (options.privateResult && concrete && !options.omitJoinHeader) responseHeaders['X-Kommonitor-Indicator-Join-Id'] = 'actual-' + concrete[1] + '-' + concrete[2];
+    if (options.privateResult && concrete && options.derivedSource && !options.omitOriginHeaders) {
+      responseHeaders['X-Kommonitor-Private-Result-Generation'] = '3';
+      responseHeaders['X-Kommonitor-Private-Result-Revision'] = '00000000-0000-4000-8000-000000000003';
+    }
+    options.mutateBody?.(body, req.url);
+    res.writeHead(200, responseHeaders); res.end(JSON.stringify(options.wrapResponse ? options.wrapResponse(body) : body));
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const base = 'http://127.0.0.1:' + server.address().port;
   process.env.KOMMONITOR_DATA_MANAGEMENT_URL = base;
   process.env.KOMMONITOR_DATA_MANAGEMENT_URL_GET = base;
   process.env.KOMMONITOR_DATA_MANAGEMENT_URL_CRUD = base;
-  return { base, grants, values, calls, puts, denied, missingDates, tokens, scripts, contexts, engine, queues, date,
+  return { base, grants, values, calls, puts, denied, missingDates, tokens, scripts, contexts, engine, queues, date, generations, manifests,
+    producerRequests: () => producerRequests,
     principal: token => contexts.authenticate('Bearer ' + token),
     defaultInput: { scriptId: 'standard', targetIndicatorId: 'target', targetDates: [date], baseIndicatorIds: ['base'], georesourceIds: ['poi'], defaultProcessProperties: [], useAggregationForHigherSpatialUnits: false },
     customInput: { scriptId: 'custom', targetDate: date, targetSpatialUnitId: 'low', baseIndicatorIds: ['base'], georesourceIds: ['poi'], customProcessProperties: [] },

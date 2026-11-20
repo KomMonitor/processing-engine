@@ -1,11 +1,13 @@
 'use strict';
 const { AsyncLocalStorage } = require('node:async_hooks');
-const { randomUUID } = require('node:crypto');
+const { randomUUID, createHash } = require('node:crypto');
 const helper = require('kommonitor-keycloak-helper');
 const principals = new WeakMap();
 const jobs = new Map();
 const secrets = new Map();
 const running = new AsyncLocalStorage();
+// This state is never serialized into Redis, a job DTO or a script message.
+const captured = new WeakMap();
 
 function failure(status, message) { return Object.assign(new Error(message), { status }); }
 function validate(info) {
@@ -49,6 +51,14 @@ function create(input, type, principal) {
     input: structuredClone(input), inputs: [], scripts: [], complete: false, failed: false,
     progress: 0, logs: [], integration: [], createdAt: Date.now(), running: false };
   jobs.set(id, job);
+  let targets;
+  try {
+    targets = JSON.parse(process.env.PE_PRIVATE_RESULT_TARGETS || '[]');
+    if (!Array.isArray(targets) || targets.some(t => !t || ['indicatorId','spatialUnitId','scriptId'].some(k => typeof t[k] !== 'string' || !t[k] || t[k].length > 255)
+        || !/^[0-9a-f]{64}$/.test(t.sha256)) || new Set(targets.map(t => JSON.stringify([t.indicatorId,t.spatialUnitId]))).size !== targets.length) throw Error();
+  } catch (_) { jobs.delete(id); throw failure(503, 'Private result binding unavailable'); }
+  captured.set(job, { input: structuredClone(input), owner: principal.sub, type: principal.executionType,
+    targets: structuredClone(targets), reads: [], codes: [], invalid: false, records: 0, generations: new Map() });
   const expiry = setTimeout(() => secrets.delete(id), Math.max(1, Math.min(principal.expiresAt - Date.now(), 2147483647)));
   expiry.unref();
   secrets.set(id, { token: principals.get(principal), expiresAt: principal.expiresAt, expiry });
@@ -108,7 +118,36 @@ async function middleware(req, res, next) {
   }
   catch (error) { res.status(error.status || 401).json({ error: error.message }); }
 }
-function record(input) { const job = state(); if (job) job.inputs.push(structuredClone(input)); }
+function record(input, evidence) {
+  const job = state();
+  if (job) {
+    const capture = captured.get(job);
+    if (capture) {
+      if (capture.targets.some(t => t.indicatorId === capture.input.targetIndicatorId)
+          && (capture.reads.length >= 256 || capture.records + (input.usedRecords?.length || 0) > 100000)) {
+        capture.invalid = true;
+        throw failure(413, 'Private result limits exceeded');
+      }
+      capture.reads.push(structuredClone({ ...input, evidence }));
+      capture.records += input.usedRecords?.length || 0;
+    }
+    job.inputs.push(structuredClone(input));
+  }
+}
+function privateState() {
+  const job = state();
+  const capture = job && captured.get(job);
+  const principal = requirePrincipal();
+  if (!capture || capture.owner !== principal.sub || capture.owner !== job.owner
+      || capture.type !== principal.executionType || job.failed) throw failure(403, 'Private execution binding unavailable');
+  return capture;
+}
+function codeExecuted(scriptId, code) {
+  const capture = privateState();
+  if (scriptId !== capture.input.scriptId) throw failure(403, 'Private code binding unavailable');
+  capture.codes.push({ resourceId: scriptId, sha256: createHash('sha256').update(code).digest('hex') });
+}
+function invalidate() { const capture = state() && captured.get(state()); if (capture) capture.invalid = true; }
 function discard(id) {
   const secret = secrets.get(id);
   if (secret) clearTimeout(secret.expiry);
@@ -116,7 +155,8 @@ function discard(id) {
   if (job) require('./ProgressHelperService').remove(job);
   secrets.delete(id); jobs.delete(id);
 }
-function withExecution(job, principal, work) { return running.run({ job, principal: requirePrincipal(principal) }, work); }
+function withExecution(job, principal, work, scriptRead = false) { return running.run({ job, principal: requirePrincipal(principal), scriptRead }, work); }
+function isScriptRead() { return running.getStore()?.scriptRead === true; }
 // Preserve the former numeric temporary-file retention, including job-specific directories.
 const cleanup = setInterval(() => {
   const holding = Number(process.env.PE_JOB_HOLD_MS || 302400000);
@@ -126,4 +166,5 @@ const cleanup = setInterval(() => {
   }
 }, 60000);
 cleanup.unref();
-module.exports = { authenticate, requirePrincipal, config, current, state, create, origin, run, authorize, middleware, record, discard, failure, withExecution };
+module.exports = { authenticate, requirePrincipal, config, current, state, create, origin, run, authorize, middleware, record, discard, failure, withExecution,
+  privateState, codeExecuted, invalidate, isScriptRead };

@@ -28,6 +28,7 @@ exports.executeDefaultComputation = async function(job, scriptId, indicatorId, d
   const script = await runner.open(code, scriptId, principal);
   const results = new Map();
   try {
+    contexts.codeExecuted(scriptId, code);
     for (const date of dates) {
       const georesources = await fetcher.fetchGeoresourcesByIds(source(), geoIds, date, principal);
       const units = await fetcher.fetchTargetSpatialUnitAndHigher(source(), date, metadata.lowestSpatialUnitForComputation, principal);
@@ -71,6 +72,7 @@ exports.executeCustomizedComputation = async function(job, scriptId, date, indic
   progress.persistJobProgress(job.id, 'customizedComputation', 50);
   const script = await runner.open(code, scriptId, principal);
   try {
+    contexts.codeExecuted(scriptId, code);
     const result = await script.call('computeIndicator', [date, features, indicators, georesources, properties]);
     if (!result || result.type !== 'FeatureCollection' || !Array.isArray(result.features)) throw contexts.failure(500, 'Invalid computation result');
     await fetcher.verifyInputs(contexts.state().inputs, principal);

@@ -29,24 +29,71 @@ function geometryQuery() {
   const value = process.env.GEOMETRY_SIMPLIFICATION_PARAMETER_VALUE;
   return name && value !== undefined ? '?' + part(name) + '=' + part(value) : '';
 }
-async function read(base, path, principal, kind = 'resource', date, capture = true, boundQuery) {
+function isoDate(value) {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)
+      || !Number(value.slice(0, 4)) || new Date(value).toISOString().slice(0, 10) !== value) {
+    throw contexts.failure(502, 'Invalid source time binding');
+  }
+  return value;
+}
+function records(value, date, includeValues = true) {
+  const idProperty = process.env.FEATURE_ID_PROPERTY_NAME || 'ID';
+  return value.features.map(feature => {
+    const p = feature.properties;
+    return { featureId: String(p[idProperty]), recordId: feature.id == null ? (p.fid == null ? null : String(p.fid)) : String(feature.id),
+      validStartDate: isoDate(p.validStartDate), validEndDate: isoDate(p.validEndDate), geometryDate: isoDate(date),
+      valueTimes: includeValues ? Object.keys(p).filter(key => /^DATE_\d{4}-\d{2}-\d{2}$/.test(key)).map(key => isoDate(key.slice(5))).sort() : [] };
+  });
+}
+function originHeaders(headers = {}) {
+  const generation = headers['x-kommonitor-private-result-generation'];
+  const revision = headers['x-kommonitor-private-result-revision'];
+  const join = headers['x-kommonitor-indicator-join-id'];
+  if (join !== undefined && (typeof join !== 'string' || !join.trim() || join.length > 255 || /[\r\n]/.test(join))) {
+    throw contexts.failure(502, 'Invalid source join header');
+  }
+  const binding = { sourceJoinId: join ?? null };
+  if (generation === undefined && revision === undefined) return { ...binding, privateResultGeneration: null, privateResultRevision: null };
+  if (!/^[1-9]\d*$/.test(String(generation)) || !Number.isSafeInteger(Number(generation))
+      || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(revision))) {
+    throw contexts.failure(502, 'Invalid source provenance headers');
+  }
+  return { ...binding, privateResultGeneration: Number(generation), privateResultRevision: revision };
+}
+async function read(base, path, principal, kind = 'resource', date, capture = true, boundQuery, details = false) {
   const query = boundQuery !== undefined ? boundQuery : kind === 'features' ? geometryQuery() : '';
   const url = baseUrl(base) + path + query;
   principal = contexts.requirePrincipal(principal);
+  const indicator = kind === 'features' && path.match(/^\/indicators\/([^/]+)\//);
+  if (capture && indicator && contexts.state()
+      && !contexts.state().inputs.some(r => r.path === '/indicators/' + indicator[1])) {
+    await read(base, '/indicators/' + indicator[1], principal);
+  }
   let response;
   try { response = encryption.decryptAPIResponseIfRequired(await axios.get(url, contexts.config(principal))); }
   catch (_) { throw contexts.failure(502, 'Data source unavailable'); }
   const value = response.data;
   if (value === undefined || value === null) throw contexts.failure(502, 'Missing source content');
   const ids = kind === 'features' ? featureIds(value, date) : [];
-  if (capture) contexts.record({ base: baseUrl(base), path, query, kind, date: date || null, ids,
-    digest: createHash('sha256').update(JSON.stringify(value)).digest('hex') });
-  return value;
+  const usedRecords = kind === 'features' ? records(value, date, !!indicator) : [];
+  const origin = originHeaders(response.headers);
+  if (capture) contexts.record({ base: baseUrl(base), path, query, kind, date: date || null, ids, usedRecords, ...origin,
+    digest: createHash('sha256').update(JSON.stringify(value)).digest('hex') }, {
+      ...origin, scriptRead: contexts.isScriptRead(),
+      codeSha256: /^\/process-scripts\/[^/]+\/scriptCode$/.test(path) && typeof value === 'string' ? createHash('sha256').update(value).digest('hex') : null,
+      metadata: kind === 'resource' && typeof value === 'object' ? structuredClone(value) : null });
+  return details ? { value, origin } : value;
 }
 exports.verifyInputs = async function(inputs, principal) {
   contexts.requirePrincipal(principal);
   for (const input of [...inputs]) {
-    const value = await read(input.base, input.path, principal, input.kind, input.date, false, input.query);
+    const response = await read(input.base, input.path, principal, input.kind, input.date, false, input.query, true);
+    const value = response.value;
+    if ((input.sourceJoinId && response.origin.sourceJoinId !== input.sourceJoinId)
+        || (input.privateResultRevision && !response.origin.privateResultRevision)) {
+      throw contexts.failure(403, 'Used source provenance unavailable');
+    }
     if (input.kind === 'features') {
       const current = new Map(value.features.map(f => [String(f.properties[process.env.FEATURE_ID_PROPERTY_NAME || 'ID']), f]));
       for (const used of input.ids) {
@@ -55,9 +102,89 @@ exports.verifyInputs = async function(inputs, principal) {
           throw contexts.failure(403, 'Used source contribution unavailable');
         }
       }
+      // Compare contributions, never values: additional grants and historical value edits remain valid.
+      const available = new Map();
+      const key = r => JSON.stringify([r.featureId, r.recordId, r.validStartDate, r.validEndDate]);
+      for (const row of records(value, input.date, input.path.startsWith('/indicators/'))) {
+        const group = available.get(key(row)) || [];
+        group.push(new Set(row.valueTimes)); available.set(key(row), group);
+      }
+      for (const used of input.usedRecords || []) {
+        if (!available.get(key(used))?.some(times => used.valueTimes.every(time => times.has(time)))) {
+          throw contexts.failure(403, 'Used source record unavailable');
+        }
+      }
     }
   }
 };
+// Build wire provenance from recorded server reads. Unknown routes/bindings fail closed.
+exports.privateManifest = function(capture) {
+  const sourceMetadata = id => capture.reads.find(r => r.path === '/indicators/' + part(id))?.evidence?.metadata;
+  const result = [];
+  function source(type, id, space, join, read, selector = 'FEATURE_COLLECTION') {
+    const parameters = {};
+    if (selector === 'FEATURE_COLLECTION') {
+      const query = new URLSearchParams(read.query);
+      if ([...query.keys()].some(k => k !== 'simplifyGeometries') || query.getAll('simplifyGeometries').length > 1) {
+        throw contexts.failure(403, 'Unbound source selector');
+      }
+      parameters.simplifyGeometries = query.get('simplifyGeometries') || 'original';
+      if (!['original', 'weak', 'medium', 'strong'].includes(parameters.simplifyGeometries)) throw contexts.failure(403, 'Unbound source selector');
+    }
+    if (type === 'INDICATOR' && (!join?.sourceJoinId || !space)) throw contexts.failure(503, 'Source join binding unavailable');
+    if (join?.privateResultState && read.kind === 'features'
+        && (join.privateResultState !== 'ACTIVE' || !read.evidence?.privateResultRevision)) {
+      throw contexts.failure(502, 'Source provenance unavailable');
+    }
+    return { resourceType: type, resourceId: id, sourceJoinId: type === 'INDICATOR' ? join.sourceJoinId : null,
+      spatialUnitId: space || null, readMode: read.date ? 'DATED' : 'UNDATED',
+      date: read.date ? Object.fromEntries(['year', 'month', 'day'].map((k, i) => [k, Number(read.date.split('-')[i])])) : null,
+      selector: { type: selector, parameters }, usedRecords: read.usedRecords,
+      privateResultGeneration: read.evidence?.privateResultGeneration ?? null,
+      privateResultRevision: read.evidence?.privateResultRevision ?? null };
+  }
+  for (const read of capture.reads) {
+    if (read.evidence?.scriptRead && read.evidence.metadata?.regionalReferenceValues?.length) {
+      throw contexts.failure(403, 'Unbound regional metadata contribution');
+    }
+    const segments = read.path.split('/').slice(1).map(decodeURIComponent);
+    const [kind, id, space] = segments;
+    if (read.kind === 'features') {
+      if (kind === 'indicators') {
+        const join = sourceMetadata(id)?.applicableSpatialUnits?.find(j => j.spatialUnitId === space);
+        result.push(source('INDICATOR', id, space, { ...join, sourceJoinId: read.evidence?.sourceJoinId }, read));
+      } else if (kind === 'spatial-units') result.push(source('SPATIAL_UNIT', id, id, null, read));
+      else if (kind === 'georesources') {
+        const meta = capture.reads.find(r => r.path === '/georesources/' + part(id))?.evidence?.metadata;
+        result.push(source('GEORESOURCE', id, meta?.spatialUnitId || null, null, read));
+      } else throw contexts.failure(403, 'Unbound source resource');
+    } else if (kind === 'process-scripts' && segments[2] === 'scriptCode') {
+      if (!capture.codes.some(c => c.resourceId === id && c.sha256 === read.evidence?.codeSha256)) {
+        throw contexts.failure(403, 'Unbound script source');
+      }
+      result.push(source('PROCESS_SCRIPT', id, null, null, read, 'RESOURCE'));
+    } else if (kind === 'spatial-units' && segments.length === 1 && Array.isArray(read.evidence?.metadata)) {
+      for (const unit of read.evidence.metadata) result.push(source('SPATIAL_UNIT', unit.spatialUnitId, unit.spatialUnitId, null, read, 'RESOURCE'));
+    } else if (kind === 'georesources' && segments.length === 2) {
+      result.push(source('GEORESOURCE', id, read.evidence?.metadata?.spatialUnitId || null, null, read, 'RESOURCE'));
+    } else if (kind === 'indicators' && segments.length === 2) {
+      // The target policy is an authorized output binding, not an input contribution.
+      if (id === capture.input.targetIndicatorId && !read.evidence?.scriptRead) continue;
+      const values = capture.reads.filter(r => r.kind === 'features' && r.path.startsWith('/indicators/' + part(id) + '/'));
+      if (!values.length) throw contexts.failure(503, 'Source metadata binding unavailable');
+      const seen = new Set();
+      for (const value of values) {
+        const space = decodeURIComponent(value.path.split('/')[3]);
+        if (seen.has(space)) continue;
+        seen.add(space);
+        result.push(source('INDICATOR', id, space, { sourceJoinId: value.evidence?.sourceJoinId }, read, 'RESOURCE'));
+      }
+    } else throw contexts.failure(403, 'Unbound source resource');
+  }
+  if (result.length > 256 || result.reduce((n, s) => n + s.usedRecords.length, 0) > 100000) throw contexts.failure(413, 'Private result limits exceeded');
+  return result;
+};
+exports.originHeaders = originHeaders;
 exports.fetchScriptCodeById = (base, id, context) => read(base, '/process-scripts/' + part(id) + '/scriptCode', context);
 exports.fetchSpatialUnitById = (base, id, date, context) => read(base, '/spatial-units/' + part(id) + '/' + datePath(date), context, 'features', date);
 exports.fetchSpatialUnitsMetadata = (base, date, context) => read(base, '/spatial-units', context);

@@ -66,7 +66,7 @@ for (const [name, read] of reads) test(name + ' uses the authenticated personal 
 });
 test('PUT uses the same personal bearer', async () => {
   calls.length = 0;
-  const metadata = { indicatorId: 'target', indicatorName: 'target', applicableSpatialUnits: [{ spatialUnitId: 'space', spatialUnitName: 'local', permissions: [], isPublic: false, ownerId: 'owner' }] };
+  const metadata = { indicatorId: 'target', indicatorName: 'target', applicableSpatialUnits: [{ spatialUnitId: 'space', spatialUnitName: 'local', permissions: [], isPublic: true, ownerId: 'owner' }] };
   await persister.putIndicatorById(base, metadata, [date], { spatialUnitId: 'space', spatialUnitLevel: 'local' }, structuredClone(collection), await principal('person-a'));
   assert.equal(calls[0].config.headers.Authorization, 'Bearer person-a');
 });
