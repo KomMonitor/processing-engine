@@ -2,7 +2,7 @@
 
 require('dotenv').config();
 
-if(JSON.parse(process.env.DISABLE_LOGS)){
+if(process.env.DISABLE_LOGS === 'true'){
   console.log = function(){};
 }
 
@@ -11,10 +11,8 @@ if(JSON.parse(process.env.DISABLE_LOGS)){
 */
 process.env.KOMMONITOR_DATA_MANAGEMENT_URL_CRUD = process.env.KOMMONITOR_DATA_MANAGEMENT_URL;
 process.env.KOMMONITOR_DATA_MANAGEMENT_URL_GET = process.env.KOMMONITOR_DATA_MANAGEMENT_URL;
-// if keycloak is not enabled we must use the public endpoints of management component for GET requests.
-if (! JSON.parse(process.env.KEYCLOAK_ENABLED)){
-  process.env.KOMMONITOR_DATA_MANAGEMENT_URL_GET = process.env.KOMMONITOR_DATA_MANAGEMENT_URL + "/public";
-}
+// Computation always uses the verified execution principal at the ordinary DM
+// endpoint. A legacy switch must not substitute a public or technical reader.
 
 var path = require('path');
 var http = require('http');
@@ -55,16 +53,13 @@ const corsOptions = {
   origin: "*"
 };
 
-// intercept requests to perform any keycloak protection checks.
-if(JSON.parse(process.env.KEYCLOAK_ENABLED)){
-  app.use(async function(req, res, next) {
-    // intercept requests to perform any keycloak protection checks.
-    await keycloakHelperService.checkKeycloakProtection(req, res, next, "POST");
-  });
-}
+// Every computation entry and output uses active introspection, even when an old
+// deployment disables the generic helper's POST-only switch. Documentation stays public.
+app.use(['/script-engine', '/processing/script-engine'], require('./service/ExecutionContextService').middleware);
+app.use(['/tmp', '/processing/tmp'], (req, res) => res.status(404).end());
 
 // app.use(cors());
-app.use(serveStatic("docs"));
+app.use(serveStatic(path.join(__dirname, "docs")));
 
 // Add headers
 app.use(/.*/, cors(corsOptions));
@@ -76,7 +71,8 @@ for (let i = 2; i < openApiApp._router.stack.length; i++) {
 
 
 // Initialize the Swagger middleware
-http.createServer(app).listen(serverPort, function () {
+if (require.main === module) http.createServer(app).listen(serverPort, function () {
     console.log('Your server is listening on port %d (http://localhost:%d)', serverPort, serverPort);
     console.log('Swagger-ui is available on http://localhost:%d/docs', serverPort);
 });
+module.exports = app;

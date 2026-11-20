@@ -6,8 +6,7 @@
  const progressHelper = require('./ProgressHelperService');
 
  const targetDateHelper = require("./TargetDateHelperService");
- var keycloakHelper = require("kommonitor-keycloak-helper");
- keycloakHelper.initKeycloakHelper(process.env.KEYCLOAK_AUTH_SERVER_URL, process.env.KEYCLOAK_REALM, process.env.KEYCLOAK_RESOURCE, process.env.KEYCLOAK_CLIENT_SECRET, process.env.KEYCLOAK_ADMIN_RIGHTS_USER_NAME, process.env.KEYCLOAK_ADMIN_RIGHTS_USER_PASSWORD, process.env.KOMMONITOR_ADMIN_ROLENAME);
+ const contexts = require('./ExecutionContextService');
 
 
  const KmHelper = require("../resources/KmHelper");
@@ -137,12 +136,13 @@
  *
  * returns URL pointing to created resource
  **/
-exports.putIndicatorById = async function(baseUrlPath, targetIndicatorMetadata, targetDates, targetSpatialUnitMetadata, indicatorGeoJson) {
+exports.putIndicatorById = async function(baseUrlPath, targetIndicatorMetadata, targetDates, targetSpatialUnitMetadata, indicatorGeoJson, context) {
 
-  var maxNumberOfTargetDatesPerRequest = Number(process.env.MAX_NUMBER_OF_TARGET_DATES_PER_PUT_REQUEST);
+  var maxNumberOfTargetDatesPerRequest = Number(process.env.MAX_NUMBER_OF_TARGET_DATES_PER_PUT_REQUEST || 100);
+  if (!Number.isInteger(maxNumberOfTargetDatesPerRequest) || maxNumberOfTargetDatesPerRequest < 1) throw contexts.failure(500, 'Invalid date chunk configuration');
 
   if(targetDates && targetDates.length < maxNumberOfTargetDatesPerRequest){
-    return await buildAndExecutePutRequest(baseUrlPath, targetIndicatorMetadata, targetDates, targetSpatialUnitMetadata, indicatorGeoJson);
+    return await buildAndExecutePutRequest(baseUrlPath, targetIndicatorMetadata, targetDates, targetSpatialUnitMetadata, indicatorGeoJson, context);
   }
   else{
     // split up to multiple requsts
@@ -160,10 +160,10 @@ exports.putIndicatorById = async function(baseUrlPath, targetIndicatorMetadata, 
     var resultObject;
     for (const targetDates_chunked of chunkedTargetDatesArray) {
       if(!resultObject){
-        resultObject = await buildAndExecutePutRequest(baseUrlPath, targetIndicatorMetadata, targetDates_chunked, targetSpatialUnitMetadata, indicatorGeoJson);
+        resultObject = await buildAndExecutePutRequest(baseUrlPath, targetIndicatorMetadata, targetDates_chunked, targetSpatialUnitMetadata, indicatorGeoJson, context);
       }
       else{
-        var tmpResultObject = await buildAndExecutePutRequest(baseUrlPath, targetIndicatorMetadata, targetDates_chunked, targetSpatialUnitMetadata, indicatorGeoJson);
+        var tmpResultObject = await buildAndExecutePutRequest(baseUrlPath, targetIndicatorMetadata, targetDates_chunked, targetSpatialUnitMetadata, indicatorGeoJson, context);
         // resultObject.targetDates = targetDates; 
       }
     }
@@ -192,7 +192,7 @@ function chunkArray(array, chunk_size){
   return results;
 }
 
-async function buildAndExecutePutRequest(baseUrlPath, targetIndicatorMetadata, targetDates, targetSpatialUnitMetadata, indicatorGeoJson){
+async function buildAndExecutePutRequest(baseUrlPath, targetIndicatorMetadata, targetDates, targetSpatialUnitMetadata, indicatorGeoJson, context){
   var targetSpatialUnitId = targetSpatialUnitMetadata.spatialUnitId;
   var targetSpatialUnitName = targetSpatialUnitMetadata.spatialUnitLevel;
   var targetIndicatorId = targetIndicatorMetadata.indicatorId;
@@ -202,7 +202,10 @@ async function buildAndExecutePutRequest(baseUrlPath, targetIndicatorMetadata, t
 
   var putRequestBody = buildPutRequestBody(targetDates, targetSpatialUnitName, indicatorGeoJson, targetIndicatorMetadata);
 
-  var config = await keycloakHelper.requestAccessToken();
+  if (baseUrlPath !== process.env.KOMMONITOR_DATA_MANAGEMENT_URL_CRUD) throw contexts.failure(403, 'Unbound data target');
+  context = contexts.requirePrincipal(context);
+  if (contexts.state()) await require('./KomMonitorDataFetcherService').verifyInputs(contexts.state().inputs, context);
+  var config = contexts.config(context);
   config.headers["Content-Type"] = "application/json";
   config.maxContentLength = Infinity;
   config.maxBodyLength = Infinity;
@@ -230,8 +233,7 @@ async function buildAndExecutePutRequest(baseUrlPath, targetIndicatorMetadata, t
         throw Error("Error when persisting indicator. Response code " + response.status + ". Status text: " + response.statusText);
     })
     .catch(error => {
-      KmHelper.logError("Error when PUTing indicator. Error was: " + error);
-      throw error;
+      throw contexts.failure(502, 'Indicator persistence failed');
     });
 }
   
@@ -246,7 +248,7 @@ async function buildAndExecutePutRequest(baseUrlPath, targetIndicatorMetadata, t
  *
  * returns array of URLs pointing to created resources
  **/
-exports.putIndicatorForSpatialUnits = async function(baseUrlPath, targetIndicatorMetadata, targetDates, indicatorSpatialUnitsMap) {
+exports.putIndicatorForSpatialUnits = async function(baseUrlPath, targetIndicatorMetadata, targetDates, indicatorSpatialUnitsMap, context) {
   KmHelper.log("Sending PUT requests to persist indicators within KomMonitor data management API");
 
   var resultUrl = "";
@@ -256,7 +258,7 @@ exports.putIndicatorForSpatialUnits = async function(baseUrlPath, targetIndicato
   // for (let indicatorSpatialUnitsEntry of iterator) {
   for (const indicatorSpatialUnitsEntry of indicatorSpatialUnitsMap){
     try{
-      resultUrl = await exports.putIndicatorById(baseUrlPath, targetIndicatorMetadata, targetDates, JSON.parse(indicatorSpatialUnitsEntry[0]), indicatorSpatialUnitsEntry[1]);
+      resultUrl = await exports.putIndicatorById(baseUrlPath, targetIndicatorMetadata, targetDates, JSON.parse(indicatorSpatialUnitsEntry[0]), indicatorSpatialUnitsEntry[1], context);
 
       progressHelper.addSuccessfulSpatialUnitIntegration(targetDates, JSON.parse(indicatorSpatialUnitsEntry[0]), indicatorSpatialUnitsEntry[1]);
     }
