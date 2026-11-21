@@ -135,7 +135,10 @@ async function fixture(options = {}) {
         manifests.set(origin.targetSpatialUnitId, times);
       }
     } else if (req.url.startsWith('/process-scripts/')) body = scripts[decodeURIComponent(req.url.split('/')[2])] || 'exports.computeIndicator=()=>{throw Error("unbound")};';
-    else if (req.url === '/spatial-units') body = [{ spatialUnitId: 'high', spatialUnitLevel: 'high' }, { spatialUnitId: 'low', spatialUnitLevel: 'low' }];
+    else if (req.url === '/spatial-units') body = [
+      { spatialUnitId: 'high', spatialUnitLevel: 'high', hierarchies: [{ hierarchyId: 'H', hierarchyLevel: 1, nextUpperSpatialUnitId: null, nextLowerSpatialUnitId: 'low' }] },
+      { spatialUnitId: 'low', spatialUnitLevel: 'low', hierarchies: [{ hierarchyId: 'H', hierarchyLevel: 2, nextUpperSpatialUnitId: 'high', nextLowerSpatialUnitId: null }] }
+    ];
     else if (req.url === '/indicators/target') body = { indicatorId: 'target', indicatorName: 'target', lowestSpatialUnitForComputation: 'low',
       isPublic: !options.privateResult, ownerId: 'owner', permissions: ['bounded-readers'],
       applicableSpatialUnits: options.privateResult ? [...generations].map(([id, generation]) => ({ spatialUnitId: id, spatialUnitName: id, isPublic: false, ownerId: 'owner', permissions: ['bounded-readers'], privateResultGeneration: options.badAcknowledgement ? generation + 1 : generation, privateResultState: 'ACTIVE' }))

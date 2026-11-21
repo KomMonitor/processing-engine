@@ -164,7 +164,9 @@ exports.privateManifest = function(capture) {
       }
       result.push(source('PROCESS_SCRIPT', id, null, null, read, 'RESOURCE'));
     } else if (kind === 'spatial-units' && segments.length === 1 && Array.isArray(read.evidence?.metadata)) {
-      for (const unit of read.evidence.metadata) result.push(source('SPATIAL_UNIT', unit.spatialUnitId, unit.spatialUnitId, null, read, 'RESOURCE'));
+      for (const unit of [...read.evidence.metadata].sort((a, b) => a.spatialUnitId < b.spatialUnitId ? -1 : a.spatialUnitId > b.spatialUnitId ? 1 : 0)) {
+        result.push(source('SPATIAL_UNIT', unit.spatialUnitId, unit.spatialUnitId, null, read, 'RESOURCE'));
+      }
     } else if (kind === 'georesources' && segments.length === 2) {
       result.push(source('GEORESOURCE', id, read.evidence?.metadata?.spatialUnitId || null, null, read, 'RESOURCE'));
     } else if (kind === 'indicators' && segments.length === 2) {
@@ -198,12 +200,76 @@ exports.fetchAvailableSpatialUnits = async function(base, date, context) {
   for (const unit of metadata) units.set(unit, await exports.fetchSpatialUnitById(base, unit.spatialUnitId, date, context));
   return units;
 };
-exports.fetchTargetSpatialUnitAndHigher = async function(base, date, name, context) {
+// V6 names are unique only within a mandant. An exact resource ID takes priority.
+function resolveSpatialUnit(metadata, selector) {
+  if (!Array.isArray(metadata) || typeof selector !== 'string' || !selector) throw contexts.failure(403, 'Target spatial unit unavailable');
+  const ids = new Set();
+  for (const unit of metadata) {
+    if (!unit || typeof unit.spatialUnitId !== 'string' || !unit.spatialUnitId || ids.has(unit.spatialUnitId)) {
+      throw contexts.failure(502, 'Inconsistent spatial unit metadata');
+    }
+    ids.add(unit.spatialUnitId);
+  }
+  const exact = metadata.find(unit => unit.spatialUnitId === selector);
+  if (exact) return exact;
+  const named = metadata.filter(unit => unit.spatialUnitLevel === selector);
+  if (named.length !== 1) throw contexts.failure(403, 'Target spatial unit unavailable or ambiguous');
+  return named[0];
+}
+exports.resolveSpatialUnit = resolveSpatialUnit;
+exports.fetchTargetSpatialUnitAndHigher = async function(base, date, selector, context) {
   const metadata = await exports.fetchSpatialUnitsMetadata(base, date, context);
-  const index = metadata.findIndex(unit => unit.spatialUnitLevel === name);
-  if (index < 0) throw contexts.failure(403, 'Target spatial unit unavailable');
+  const lowest = resolveSpatialUnit(metadata, selector);
+  const byId = new Map(metadata.map(unit => [unit.spatialUnitId, unit]));
+  const memberships = unit => {
+    const value = unit.hierarchies === undefined ? [] : unit.hierarchies;
+    if (!Array.isArray(value)) throw contexts.failure(502, 'Inconsistent spatial hierarchy');
+    return value;
+  };
+  const roots = memberships(lowest);
+  const hierarchyIds = new Set();
+  const selected = new Map();
+  // Validate complete originating chains first. Do not traverse other memberships
+  // of an upper node or fall back to the catalog prefix when a binding is missing.
+  for (const root of roots) {
+    if (!root || typeof root.hierarchyId !== 'string' || !root.hierarchyId || hierarchyIds.has(root.hierarchyId)) {
+      throw contexts.failure(502, 'Inconsistent spatial hierarchy');
+    }
+    hierarchyIds.add(root.hierarchyId);
+    const levels = new Set();
+    const members = new Map();
+    for (const unit of metadata) {
+      const matches = memberships(unit).filter(m => m?.hierarchyId === root.hierarchyId);
+      if (matches.length > 1) throw contexts.failure(502, 'Inconsistent spatial hierarchy');
+      if (!matches.length) continue;
+      const member = matches[0];
+      if (!Number.isInteger(member.hierarchyLevel) || member.hierarchyLevel < -2147483648 || member.hierarchyLevel > 2147483647
+          || levels.has(member.hierarchyLevel)) throw contexts.failure(502, 'Inconsistent spatial hierarchy');
+      levels.add(member.hierarchyLevel); members.set(unit.spatialUnitId, member);
+    }
+    let current = lowest;
+    let position = root;
+    const visited = new Set([lowest.spatialUnitId]);
+    while (position.nextUpperSpatialUnitId != null) {
+      const id = position.nextUpperSpatialUnitId;
+      if (typeof id !== 'string' || !id || visited.has(id)) throw contexts.failure(502, 'Inconsistent spatial hierarchy');
+      const upper = byId.get(id);
+      if (!upper) throw contexts.failure(403, 'Required spatial unit unavailable');
+      const link = members.get(id);
+      if (!link || link.hierarchyLevel >= position.hierarchyLevel || link.nextLowerSpatialUnitId !== current.spatialUnitId) {
+        throw contexts.failure(502, 'Inconsistent spatial hierarchy');
+      }
+      visited.add(id); selected.set(id, upper); current = upper; position = link;
+    }
+    if ([...members].some(([id, member]) => member.hierarchyLevel < root.hierarchyLevel && !visited.has(id))) {
+      throw contexts.failure(502, 'Incomplete spatial hierarchy');
+    }
+  }
   const units = new Map();
-  for (const unit of metadata.slice(0, index + 1)) units.set(unit, await exports.fetchSpatialUnitById(base, unit.spatialUnitId, date, context));
+  // Stable upper-resource order and the original lowest-last standard result URL.
+  const ordered = [...selected.values()].sort((a, b) => a.spatialUnitId < b.spatialUnitId ? -1 : a.spatialUnitId > b.spatialUnitId ? 1 : 0);
+  ordered.push(lowest);
+  for (const unit of ordered) units.set(unit, await exports.fetchSpatialUnitById(base, unit.spatialUnitId, date, context));
   return units;
 };
 exports.fetchGeoresourcesByIds = async function(base, ids, date, context) {

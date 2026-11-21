@@ -33,8 +33,8 @@ exports.executeDefaultComputation = async function(job, scriptId, indicatorId, d
       const georesources = await fetcher.fetchGeoresourcesByIds(source(), geoIds, date, principal);
       const units = await fetcher.fetchTargetSpatialUnitAndHigher(source(), date, metadata.lowestSpatialUnitForComputation, principal);
       if (aggregate) {
-        const lowest = [...units].find(([unit]) => unit.spatialUnitLevel === metadata.lowestSpatialUnitForComputation);
-        if (!lowest) throw contexts.failure(403, 'Lowest spatial unit unavailable');
+        const lowestUnit = fetcher.resolveSpatialUnit([...units.keys()], metadata.lowestSpatialUnitForComputation);
+        const lowest = [lowestUnit, units.get(lowestUnit)];
         const indicators = await fetcher.fetchIndicatorsByIds(source(), indicatorIds, date, lowest[0].spatialUnitId, principal);
         const value = await script.call('computeIndicator', [date, lowest[1], indicators, georesources, properties]);
         remember(results, lowest[0], value, date);
