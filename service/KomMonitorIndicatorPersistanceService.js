@@ -55,27 +55,36 @@ async function producerAuthorization() {
     const subject = process.env.PRIVATE_RESULT_PRODUCER_SUBJECT;
     const audience = process.env.PRIVATE_RESULT_PRODUCER_AUDIENCE;
     const secretFile = process.env.PRIVATE_RESULT_PRODUCER_SECRET_FILE;
-    const auth = new URL(process.env.KEYCLOAK_AUTH_SERVER_URL);
+    const transport = process.env.KEYCLOAK_AUTH_SERVER_URL;
+    const auth = new URL(transport);
     const realm = process.env.KEYCLOAK_REALM;
+    // Transport addresses may be internal; the authenticated issuer is a separate
+    // fixed public identity. Never derive it from a caller or a token payload.
+    const issuer = process.env.PRIVATE_RESULT_PRODUCER_ISSUER;
+    const issuerUrl = new URL(issuer);
     if (client !== 'kommonitor-private-result-pe' || !subject || !audience || !realm
         || !secretFile || !path.isAbsolute(secretFile) || !['http:', 'https:'].includes(auth.protocol)
-        || auth.username || auth.password || auth.search || auth.hash) throw Error();
+        || auth.username || auth.password || /[\s?#]/.test(transport)
+        || realm === '.' || realm === '..' || /[\s/\\?#]/.test(realm)
+        || !['http:', 'https:'].includes(issuerUrl.protocol) || issuerUrl.username || issuerUrl.password
+        || /[\s?#]/.test(issuer) || issuerUrl.href !== issuer
+        || !issuerUrl.pathname.endsWith('/realms/' + encodeURIComponent(realm))) throw Error();
     const stat = fs.lstatSync(secretFile);
     if (!stat.isFile() || stat.size < 1 || stat.size > 4096 || (process.platform !== 'win32' && (stat.mode & 0o077))) throw Error();
     const secret = fs.readFileSync(secretFile, 'utf8').trim();
     if (!secret) throw Error();
-    const issuer = auth.href.replace(/\/$/, '') + '/realms/' + encodeURIComponent(realm);
+    const transportRealm = auth.href.replace(/\/$/, '') + '/realms/' + encodeURIComponent(realm);
     const tokenConfig = {
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, timeout: 5000, maxRedirects: 0,
         maxContentLength: 131072, maxBodyLength: 8192 };
-    const response = await axios.post(issuer + '/protocol/openid-connect/token',
+    const response = await axios.post(transportRealm + '/protocol/openid-connect/token',
       new URLSearchParams({ grant_type: 'client_credentials', client_id: client, client_secret: secret }).toString(), tokenConfig);
     const token = response.data?.access_token;
     if (typeof token !== 'string' || !token || /\s/.test(token) || response.data.token_type?.toLowerCase() !== 'bearer'
         || !Number.isFinite(response.data.expires_in) || response.data.expires_in <= 0 || response.data.expires_in > 120) throw Error();
     // Use existing Keycloak introspection with bounded, nonlogging transport. The
     // pinned helper's introspection has no timeout and logs raw Axios failures.
-    const info = (await axios.post(issuer + '/protocol/openid-connect/token/introspect',
+    const info = (await axios.post(transportRealm + '/protocol/openid-connect/token/introspect',
       new URLSearchParams({ token, client_id: client, client_secret: secret }).toString(), tokenConfig)).data;
     const now = Date.now() / 1000;
     if (info?.active !== true || info.sub !== subject || info.iss !== issuer

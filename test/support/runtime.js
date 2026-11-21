@@ -110,7 +110,7 @@ async function fixture(options = {}) {
         res.writeHead(401); res.end('{}'); return;
       }
       const info = { active: true, sub: 'synthetic-producer-sub', exp: Math.floor(Date.now() / 1000) + 60,
-        iss: base + '/realms/synthetic', aud: ['synthetic-dm'], azp: 'kommonitor-private-result-pe',
+        iss: options.producerIssuer || base + '/realms/synthetic', aud: ['synthetic-dm'], azp: 'kommonitor-private-result-pe',
         resource_access: { 'synthetic-dm': { roles: ['private-result-producer'] } } };
       options.mutateProducerInfo?.(info);
       tokens.set('synthetic-parent-producer-token', info);

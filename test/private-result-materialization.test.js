@@ -47,7 +47,7 @@ function valid(value, schema) {
 }
 let f, options, directory;
 const producerKeys = ['PE_PRIVATE_RESULT_TARGETS','PRIVATE_RESULT_PRODUCER_CLIENT_ID','PRIVATE_RESULT_PRODUCER_SECRET_FILE',
-  'PRIVATE_RESULT_PRODUCER_SUBJECT','PRIVATE_RESULT_PRODUCER_AUDIENCE','KEYCLOAK_AUTH_SERVER_URL','KEYCLOAK_REALM',
+  'PRIVATE_RESULT_PRODUCER_SUBJECT','PRIVATE_RESULT_PRODUCER_AUDIENCE','PRIVATE_RESULT_PRODUCER_ISSUER','KEYCLOAK_AUTH_SERVER_URL','KEYCLOAK_REALM',
   'ENCRYPTION_ENABLED','ENCRYPTION_PASSWORD','ENCRYPTION_IV_LENGTH_BYTE'];
 const originalScripts = require('./support/runtime').scripts;
 const originalScriptIds = Object.keys(originalScripts);
@@ -80,7 +80,8 @@ test.beforeEach(async () => {
   fs.writeFileSync(file, 'synthetic-own-producer-secret', { mode: 0o600 });
   Object.assign(process.env, { PRIVATE_RESULT_PRODUCER_CLIENT_ID: 'kommonitor-private-result-pe',
     PRIVATE_RESULT_PRODUCER_SECRET_FILE: file, PRIVATE_RESULT_PRODUCER_SUBJECT: 'synthetic-producer-sub',
-    PRIVATE_RESULT_PRODUCER_AUDIENCE: 'synthetic-dm', KEYCLOAK_AUTH_SERVER_URL: f.base, KEYCLOAK_REALM: 'synthetic' });
+    PRIVATE_RESULT_PRODUCER_AUDIENCE: 'synthetic-dm', PRIVATE_RESULT_PRODUCER_ISSUER: f.base + '/realms/synthetic',
+    KEYCLOAK_AUTH_SERVER_URL: f.base, KEYCLOAK_REALM: 'synthetic' });
   bind();
 });
 test.afterEach(async () => {
@@ -113,6 +114,57 @@ test('original persister must bind actual private provenance to the PUT', async 
   const state = f.queues.get('defaultComputation').serialized.join('\n') + JSON.stringify(dto);
   assert.ok(!/synthetic-parent-producer-token|synthetic-own-producer-secret|producer\.secret/.test(state));
   assert.ok(f.calls.filter(c => c.method === 'GET').every(c => c.token === 'token-a' || c.token === 'token-a-fresh'));
+});
+test('producer issuer transport split accepts the separately bound public identity', async () => {
+  const issuer = 'http://public-issuer.invalid:28080/realms/synthetic';
+  process.env.PRIVATE_RESULT_PRODUCER_ISSUER = issuer;
+  options.producerIssuer = issuer;
+  await standard({ PRIVATE_RESULT_PRODUCER_ISSUER: 'http://caller.invalid/realms/foreign', KEYCLOAK_AUTH_SERVER_URL: 'http://caller.invalid/' });
+  assert.equal(f.puts.length, 2);
+  assert.equal(f.producerRequests(), 2);
+  assert.ok(f.calls.filter(c => c.method === 'POST').every(c => c.path.startsWith('/realms/synthetic/protocol/openid-connect/token')));
+});
+async function issuerClosed() {
+  let status;
+  const original = persist.putIndicatorById;
+  persist.putIndicatorById = async (...args) => {
+    try { return await original(...args); } catch (error) { status = error.status; throw error; }
+  };
+  try { await assert.rejects(() => standard()); } finally { persist.putIndicatorById = original; }
+  assert.equal(status, 503); assert.equal(f.puts.length, 0);
+}
+test('producer issuer wrong identity remains closed with reachable internal transport', async () => {
+  process.env.PRIVATE_RESULT_PRODUCER_ISSUER = 'http://public-issuer.invalid:28080/realms/synthetic';
+  options.producerIssuer = 'http://foreign-issuer.invalid/realms/synthetic';
+  await issuerClosed(); assert.equal(f.producerRequests(), 1);
+  assert.ok(f.calls.some(c => c.path.endsWith('/token/introspect')));
+});
+test('producer issuer permits a separate HTTPS public identity and path prefix', async () => {
+  const issuer = 'https://public-issuer.invalid/auth/realms/synthetic';
+  process.env.PRIVATE_RESULT_PRODUCER_ISSUER = issuer; options.producerIssuer = issuer;
+  await standard(); assert.equal(f.puts.length, 2);
+});
+test('producer issuer missing binding fails before token transport and private PUT', async () => {
+  delete process.env.PRIVATE_RESULT_PRODUCER_ISSUER;
+  await issuerClosed(); assert.equal(f.producerRequests(), 0);
+});
+for (const issuer of ['ftp://public-issuer.invalid/realms/synthetic','http://user:pass@public-issuer.invalid/realms/synthetic',
+  'http://public-issuer.invalid/realms/synthetic?query=value','http://public-issuer.invalid/realms/synthetic?',
+  'http://public-issuer.invalid/realms/synthetic#fragment','http://public-issuer.invalid/realms/foreign',
+  'http://public-issuer.invalid/realms/synthetic/','http://public-issuer.invalid/a/../realms/synthetic',
+  '/realms/synthetic',' http://public-issuer.invalid/realms/synthetic']) {
+  test('producer issuer invalid configuration closes before requests: ' + issuer, async () => {
+    process.env.PRIVATE_RESULT_PRODUCER_ISSUER = issuer;
+    await issuerClosed(); assert.equal(f.producerRequests(), 0);
+  });
+}
+test('producer issuer rejects an invalid transport URL before sending credentials', async () => {
+  process.env.KEYCLOAK_AUTH_SERVER_URL = f.base + '/?unexpected=true';
+  await issuerClosed(); assert.equal(f.producerRequests(), 0);
+});
+test('producer issuer rejects a realm containing path segments', async () => {
+  process.env.KEYCLOAK_REALM = 'synthetic/other';
+  await issuerClosed(); assert.equal(f.producerRequests(), 0);
 });
 test('aggregation binds real lower inputs to a separate higher output', async () => {
   f.grants.A = ['a','b'];
