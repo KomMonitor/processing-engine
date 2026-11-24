@@ -13,21 +13,29 @@ process.env.KEYCLOAK_CLIENT_SECRET = 'controlled-parent-only-secret';
 process.env.KEYCLOAK_ADMIN_RIGHTS_USER_PASSWORD = 'controlled-parent-only-password';
 const queues = new Map();
 class QueueDouble {
-  constructor(name) { this.name = name; this.jobs = new Map(); this.next = 0; this.serialized = []; queues.set(name, this); }
+  constructor(name) { this.name = name; this.jobs = new Map(); this.persisted = new Map(); this.next = 0; this.serialized = []; queues.set(name, this); }
   on() {} process(worker) { this.worker = worker; }
   isRunning() { return true; }
   createJob(data) {
+    return this.hydrate(String(++this.next), { status: 'waiting', data: structuredClone(data) });
+  }
+  hydrate(id, record) {
     const queue = this;
-    return { id: String(++this.next), status: 'waiting', data: structuredClone(data), async save() {
-      queue.serialized.push(JSON.stringify(this.data)); queue.jobs.set(this.id, this); return this;
+    return { id, ...structuredClone(record), async save() {
+      // Bee-Queue addJob.lua does not update an existing record. _save assigns nil to id.
+      if (queue.persisted.has(this.id)) { this.id = null; return this; }
+      queue.serialized.push(JSON.stringify(this.data)); queue.jobs.set(this.id, this);
+      queue.persisted.set(this.id, { status: this.status, data: structuredClone(this.data) }); return this;
     } };
   }
+  reload() { this.jobs = new Map([...this.persisted].map(([id, record]) => [id, this.hydrate(id, record)])); }
   async getJob(id) { const job = this.jobs.get(String(id)); if (!job) throw Error('missing'); return job; }
   async getJobs(status) { return [...this.jobs.values()].filter(job => job.status === status); }
   async run(id) {
     const job = await this.getJob(id); job.status = 'active';
     try { const result = await this.worker(job); job.status = 'succeeded'; this.serialized.push(JSON.stringify(result)); return result; }
     catch (error) { job.status = 'failed'; throw error; }
+    finally { this.persisted.set(String(job.id), { status: job.status, data: structuredClone(job.data) }); }
   }
 }
 const load = Module._load;
@@ -74,7 +82,7 @@ const scripts = { standard: standardScript, custom: customScript, dynamic: dynam
 process.env.PE_ALLOWED_SCRIPT_DIGESTS = JSON.stringify(Object.fromEntries(Object.entries(scripts).map(([id, code]) => [id, createHash('sha256').update(code).digest('hex')])));
 
 async function fixture(options = {}) {
-  for (const queue of queues.values()) { queue.jobs.clear(); queue.serialized = []; }
+  for (const queue of queues.values()) { queue.jobs.clear(); queue.persisted.clear(); queue.serialized = []; }
   for (const [token, sub] of [['token-a', 'A'], ['token-a-fresh', 'A'], ['token-b', 'B'], ['technical-token', 'technical-subject']]) {
     tokens.set(token, { active: true, sub, exp: Math.floor(Date.now() / 1000) + 600, realm_access: { roles: ['configured-service-role'] } });
   }

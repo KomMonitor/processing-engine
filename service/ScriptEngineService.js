@@ -34,14 +34,17 @@ for (const type of Object.keys(fields)) {
           const geojson = await execution.executeCustomizedComputation(job, p.scriptId, p.targetDate,
             p.baseIndicatorIds, p.georesourceIds, p.targetSpatialUnitId, p.customProcessProperties, principal);
           const bytes = Buffer.from(JSON.stringify(geojson)).toString('base64');
+          contexts.phase('result-storage');
           fs.writeFileSync(progress.file('result.geojson', source), bytes, { mode: 0o600 });
           source.resultFile = 'result.geojson';
           result = 'result.geojson';
         }
         // Queue metadata is non-secret provenance; result paths and bearer stay outside Redis.
+        contexts.phase('queue-finalization');
         job.data.origin.inputs = structuredClone(source.inputs);
         job.data.origin.scripts = structuredClone(source.scripts);
-        await job.save();
+        // Bee-Queue _finishJob serializes this data with the original ID. save()
+        // would call addJob again and replace an existing job ID with null.
         progress.persistJobProgress(job.id, type, 100);
         return type === 'defaultComputation' ? result : 'completed';
       });
@@ -72,7 +75,10 @@ async function dto(job, type, source, result) {
     if (type === 'customizedComputation' && source.resultFile) response.result_geoJSON_base64 = progress.readFile('result.geojson', source);
     if (type === 'defaultComputation' && source.resultUrl) response.result_urls = source.resultUrl;
   }
-  if (source.failed) response.error = 'Processing failed';
+  if (source.failed) {
+    const diagnostic = require('./JobFailureService').describe(source.failure);
+    response.error = diagnostic ? diagnostic.phase + ' / ' + diagnostic.category + '. ' + diagnostic.message : 'Processing failed';
+  }
   return response;
 }
 async function get(id, type, requester) {

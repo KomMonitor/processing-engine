@@ -78,19 +78,34 @@ async function run(queuedJob, type, work) {
   const job = origin(queuedJob, type);
   const secret = secrets.get(job.id);
   job.running = true;
+  job.phase = 'authentication';
   let principal;
   try {
     if (!secret || secret.expiresAt <= Date.now()) throw failure(401, 'Execution context unavailable');
     principal = await authenticate('Bearer ' + secret.token);
     if (principal.sub !== job.owner || principal.executionType !== job.executionType) throw failure(401, 'Execution identity changed');
     return await running.run({ job, principal }, async () => {
+      phase('computation');
       const result = await work(principal, job);
+      phase('verification');
       await require('./KomMonitorDataFetcherService').verifyInputs(job.inputs, principal);
       job.complete = true;
+      require('./JobArchiveService').save(job);
       return result;
     });
   } catch (error) {
+    job.complete = false;
     job.failed = true;
+    job.failure = require('./JobFailureService').capture(job.phase, error.status);
+    try {
+      queuedJob.data.origin.inputs = structuredClone(job.inputs);
+      queuedJob.data.origin.scripts = structuredClone(job.scripts);
+      // The existing Bee-Queue terminal transition persists origin and a safe error.
+      require('node:fs').writeFileSync(require('./ProgressHelperService').file('progress.json', job),
+        JSON.stringify({ jobId: job.queueId, jobType: job.type, progress: job.progress,
+          logs: job.logs, spatialUnitIntegration: job.integration }), { mode: 0o600 });
+      require('./JobArchiveService').save(job);
+    } catch (_) { /* No durable failure visibility without a complete archive. */ }
     throw failure(error.status || 500, 'Processing failed');
   } finally {
     job.running = false;
@@ -101,7 +116,13 @@ async function run(queuedJob, type, work) {
 }
 async function authorize(queuedJob, type, requester) {
   requirePrincipal(requester);
-  const job = origin(queuedJob, type);
+  let job;
+  try {
+    job = jobs.get(queuedJob?.data?.origin?.contextId);
+    if (!job) job = require('./JobArchiveService').load(queuedJob, type);
+    else job = origin(queuedJob, type);
+    if (require('./JobArchiveService').expired(job)) throw failure(404, 'Job unavailable');
+  } catch (_) { throw failure(404, 'Job unavailable'); }
   if (job.owner !== requester.sub) throw failure(404, 'Job unavailable');
   try {
     await require('./KomMonitorDataFetcherService').verifyInputs(job.inputs, requester);
@@ -157,6 +178,11 @@ function discard(id) {
 }
 function withExecution(job, principal, work, scriptRead = false) { return running.run({ job, principal: requirePrincipal(principal), scriptRead }, work); }
 function isScriptRead() { return running.getStore()?.scriptRead === true; }
+function phase(value) {
+  if (!require('./JobFailureService').phases.has(value)) throw failure(500, 'Invalid processing phase');
+  const job = state();
+  if (job) job.phase = value;
+}
 // Preserve the former numeric temporary-file retention, including job-specific directories.
 const cleanup = setInterval(() => {
   const holding = Number(process.env.PE_JOB_HOLD_MS || 302400000);
@@ -164,7 +190,8 @@ const cleanup = setInterval(() => {
   for (const [id, job] of jobs) if (!job.running && Date.now() - job.createdAt > holding) {
     try { discard(id); } catch (_) { /* Keep state for a later bounded cleanup attempt. */ }
   }
+  try { require('./JobArchiveService').cleanup(); } catch (_) { /* Retry on next interval. */ }
 }, 60000);
 cleanup.unref();
 module.exports = { authenticate, requirePrincipal, config, current, state, create, origin, run, authorize, middleware, record, discard, failure, withExecution,
-  privateState, codeExecuted, invalidate, isScriptRead };
+  privateState, codeExecuted, invalidate, isScriptRead, phase };

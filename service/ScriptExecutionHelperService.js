@@ -23,8 +23,10 @@ async function withDefaultComputation(input, principal, reportProgress, consume)
   const { scriptId, targetIndicatorId: indicatorId, targetDates: dates, baseIndicatorIds: indicatorIds,
     georesourceIds: geoIds, defaultProcessProperties: properties, useAggregationForHigherSpatialUnits: aggregate } = input;
   principal = contexts.requirePrincipal(principal);
+  contexts.phase('script-loading');
   const code = await fetcher.fetchScriptCodeById(source(), scriptId, principal);
   reportProgress(20);
+  contexts.phase('source-loading');
   const metadata = await fetcher.fetchIndicatorMetadataById(source(), indicatorId, principal);
   reportProgress(40);
   const script = await runner.open(code, scriptId, principal);
@@ -32,12 +34,14 @@ async function withDefaultComputation(input, principal, reportProgress, consume)
   try {
     contexts.codeExecuted(scriptId, code);
     for (const date of dates) {
+      contexts.phase('source-loading');
       const georesources = await fetcher.fetchGeoresourcesByIds(source(), geoIds, date, principal);
       const units = await fetcher.fetchTargetSpatialUnitAndHigher(source(), date, metadata.lowestSpatialUnitForComputation, principal);
       if (aggregate) {
         const lowestUnit = fetcher.resolveSpatialUnit([...units.keys()], metadata.lowestSpatialUnitForComputation);
         const lowest = [lowestUnit, units.get(lowestUnit)];
         const indicators = await fetcher.fetchIndicatorsByIds(source(), indicatorIds, date, lowest[0].spatialUnitId, principal);
+        contexts.phase('computation');
         const value = await script.call('computeIndicator', [date, lowest[1], indicators, georesources, properties]);
         remember(results, lowest[0], value, date);
         for (const [unit, features] of units) {
@@ -47,15 +51,19 @@ async function withDefaultComputation(input, principal, reportProgress, consume)
         }
       } else {
         for (const [unit, features] of units) {
+          contexts.phase('source-loading');
           const indicators = await fetcher.fetchIndicatorsByIds(source(), indicatorIds, date, unit.spatialUnitId, principal);
+          contexts.phase('computation');
           const value = await script.call('computeIndicator', [date, features, indicators, georesources, properties]);
           remember(results, unit, value, date);
         }
       }
       reportProgress(70);
     }
+    contexts.phase('verification');
     await fetcher.verifyInputs(contexts.state().inputs, principal);
     reportProgress(80);
+    contexts.phase('persistence');
     return await consume(metadata, results, principal);
   } finally { script.close(); }
 }
@@ -89,8 +97,10 @@ exports.prepareDefaultComputationPut = async function(spatialUnitId) {
 };
 exports.executeCustomizedComputation = async function(job, scriptId, date, indicatorIds, geoIds, space, properties, principal) {
   principal = contexts.requirePrincipal(principal);
+  contexts.phase('script-loading');
   const code = await fetcher.fetchScriptCodeById(source(), scriptId, principal);
   progress.persistJobProgress(job.id, 'customizedComputation', 20);
+  contexts.phase('source-loading');
   const indicators = await fetcher.fetchIndicatorsByIds(source(), indicatorIds, date, space, principal);
   progress.persistJobProgress(job.id, 'customizedComputation', 30);
   const georesources = await fetcher.fetchGeoresourcesByIds(source(), geoIds, date, principal);
@@ -100,8 +110,10 @@ exports.executeCustomizedComputation = async function(job, scriptId, date, indic
   const script = await runner.open(code, scriptId, principal);
   try {
     contexts.codeExecuted(scriptId, code);
+    contexts.phase('computation');
     const result = await script.call('computeIndicator', [date, features, indicators, georesources, properties]);
     if (!result || result.type !== 'FeatureCollection' || !Array.isArray(result.features)) throw contexts.failure(500, 'Invalid computation result');
+    contexts.phase('verification');
     await fetcher.verifyInputs(contexts.state().inputs, principal);
     progress.persistJobProgress(job.id, 'customizedComputation', 90);
     return result;
