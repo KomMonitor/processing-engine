@@ -4,8 +4,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const { fixture } = require('./support/runtime');
 const progress = require('../service/ProgressHelperService');
-let f;
-test.beforeEach(async () => { f = await fixture(); });
+let f, options;
+test.beforeEach(async () => { options = {}; f = await fixture(options); });
 test.afterEach(async () => { await f.close(); });
 
 test('a real pending-context deadline closes the queued job without a technical replacement', async () => {
@@ -80,4 +80,82 @@ test('script Axios cannot add arbitrary network origins', async () => {
   const fetcher = require('../service/KomMonitorDataFetcherService');
   assert.throws(() => fetcher.readScriptRequest('http://uncommissioned.invalid/indicators/base', f.principalA), /Unbound script request/);
   assert.equal(f.calls.length, 0);
+});
+
+const privateHeaders = {
+  join: 'X-Kommonitor-Indicator-Join-Id',
+  generation: 'X-Kommonitor-Private-Result-Generation',
+  revision: 'X-Kommonitor-Private-Result-Revision'
+};
+async function privateJob() {
+  options.privateResult = true; options.derivedSource = true;
+  const principal = await f.principal('token-a');
+  const id = await f.engine.postCustomizableIndicatorComputation(f.customInput, principal);
+  const queue = f.queues.get('customizedComputation');
+  await queue.run(id);
+  const state = f.contexts.origin(queue.jobs.get(id), 'customizedComputation');
+  const dto = await f.engine.getCustomizableIndicatorComputation(id, principal);
+  assert.equal(dto.status, 'succeeded');
+  assert.equal(JSON.parse(Buffer.from(dto.result_geoJSON_base64, 'base64')).features[0].properties['DATE_2026-01-01'], 20);
+  assert.ok(dto.logs.some(line => JSON.stringify(line).includes('controlled-private-job-log-a')));
+  return { id, principal, state, dto };
+}
+async function closedArtifact(id, principal) {
+  await assert.rejects(() => f.engine.getCustomizableIndicatorComputation(id, principal), error => error.status === 404);
+  assert.deepEqual(await f.engine.getCustomizableIndicatorComputationJobOverview(principal), []);
+  assert.equal((await f.engine.getCustomizableIndicatorComputationHealth(principal)).succeededJobs, 0);
+}
+for (const [field, replacement] of [['join', 'replacement-base-low'], ['generation', '4'],
+  ['revision', '00000000-0000-4000-8000-000000000004']]) {
+  test('old private DTO, logs and file close when original ' + field + ' is replaced', async () => {
+    const { id, principal, state } = await privateJob();
+    const file = progress.file('result.geojson', state);
+    const originalBytes = fs.readFileSync(file);
+    const originalInputs = structuredClone(state.inputs);
+    options.mutateHeaders = (headers, url) => {
+      if (url.startsWith('/indicators/base/low/')) headers[privateHeaders[field]] = replacement;
+    };
+    await closedArtifact(id, principal);
+    assert.deepEqual(fs.readFileSync(file), originalBytes);
+    assert.deepEqual(state.inputs, originalInputs);
+  });
+}
+for (const field of ['sourceJoinId', 'privateResultGeneration', 'privateResultRevision']) {
+  test('fresh private source cannot fill missing original ' + field, async () => {
+    const { id, principal, state } = await privateJob();
+    delete state.inputs.find(input => input.path.startsWith('/indicators/base/low/'))[field];
+    await closedArtifact(id, principal);
+  });
+}
+test('fresh private source cannot reconstruct entirely absent original private origin', async () => {
+  options.privateResult = true; options.derivedSource = true; options.omitOriginHeaders = true;
+  const principal = await f.principal('token-a');
+  const id = await f.engine.postCustomizableIndicatorComputation(f.customInput, principal);
+  await f.queues.get('customizedComputation').run(id);
+  options.omitOriginHeaders = false;
+  await closedArtifact(id, principal);
+});
+test('unchanged private binding retains historical values and logs after value edits and additional rights', async () => {
+  const { id, principal, dto } = await privateJob();
+  f.values.a = null; f.grants.A.push('b');
+  const current = await f.engine.getCustomizableIndicatorComputation(id, principal);
+  assert.equal(current.result_geoJSON_base64, dto.result_geoJSON_base64);
+  assert.deepEqual(current.logs, dto.logs);
+  assert.equal((await f.engine.getCustomizableIndicatorComputationJobOverview(principal)).length, 1);
+});
+test('a new private run uses R2 while the R1 artifact stays closed', async () => {
+  const { id, principal } = await privateJob();
+  options.mutateHeaders = (headers, url) => {
+    if (url.startsWith('/indicators/base/low/')) {
+      headers[privateHeaders.generation] = '4';
+      headers[privateHeaders.revision] = '00000000-0000-4000-8000-000000000004';
+    }
+  };
+  f.values.a = 5;
+  await closedArtifact(id, principal);
+  const next = await f.engine.postCustomizableIndicatorComputation(f.customInput, principal);
+  await f.queues.get('customizedComputation').run(next);
+  const dto = await f.engine.getCustomizableIndicatorComputation(next, principal);
+  assert.equal(JSON.parse(Buffer.from(dto.result_geoJSON_base64, 'base64')).features[0].properties['DATE_2026-01-01'], 10);
+  assert.deepEqual((await f.engine.getCustomizableIndicatorComputationJobOverview(principal)).map(job => job.jobId), [next]);
 });

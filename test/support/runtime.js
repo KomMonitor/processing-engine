@@ -166,6 +166,7 @@ async function fixture(options = {}) {
       responseHeaders['X-Kommonitor-Private-Result-Revision'] = '00000000-0000-4000-8000-000000000003';
     }
     options.mutateBody?.(body, req.url);
+    options.mutateHeaders?.(responseHeaders, req.url);
     res.writeHead(200, responseHeaders); res.end(JSON.stringify(options.wrapResponse ? options.wrapResponse(body) : body));
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));

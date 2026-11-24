@@ -90,8 +90,13 @@ exports.verifyInputs = async function(inputs, principal) {
   for (const input of [...inputs]) {
     const response = await read(input.base, input.path, principal, input.kind, input.date, false, input.query, true);
     const value = response.value;
+    const privateBinding = input.privateResultGeneration != null || input.privateResultRevision != null
+      || response.origin.privateResultGeneration != null || response.origin.privateResultRevision != null;
+    // Job artifacts retain the exact private source read, never a later replacement.
     if ((input.sourceJoinId && response.origin.sourceJoinId !== input.sourceJoinId)
-        || (input.privateResultRevision && !response.origin.privateResultRevision)) {
+        || (privateBinding && (!input.sourceJoinId || !input.privateResultRevision
+          || input.privateResultGeneration !== response.origin.privateResultGeneration
+          || input.privateResultRevision !== response.origin.privateResultRevision))) {
       throw contexts.failure(403, 'Used source provenance unavailable');
     }
     if (input.kind === 'features') {
