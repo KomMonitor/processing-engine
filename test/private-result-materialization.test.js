@@ -98,6 +98,139 @@ function addScript(code) {
   bind('probe');
 }
 
+const coronaParameters = [
+  { name: 'GEORESOURCE_ID', value: 'covid' }, { name: 'GEORESOURCE_START_DATE', value: 'onset' },
+  { name: 'AGE_PROPERTY_NAME', value: 'age' }, { name: 'AGE_RANGE', value: '20-40' }
+];
+function coronaData(body, url) {
+  if (url !== '/georesources/covid/allFeatures') return;
+  body.features = [
+    ['early', '2025-12-01', 25], ['older', '2025-12-02', 60], ['future', '2027-01-01', 30]
+  ].map(([id, onset, age]) => ({ type: 'Feature', id: 'record-' + id,
+    properties: { ID: id, onset, age, validStartDate: null, validEndDate: null },
+    geometry: { type: 'Point', coordinates: [0.5, 0.5] } }));
+}
+function useCorona(file = 'kommonitor-node-module_Anzahl-kumuliert.js') {
+  addScript(fs.readFileSync(path.join(__dirname, '../resources/example-scripts/corona', file), 'utf8'));
+  options.mutateBody = coronaData;
+}
+async function corona() {
+  return standard({ scriptId: 'probe', baseIndicatorIds: [], georesourceIds: [], defaultProcessProperties: coronaParameters });
+}
+
+for (const [file, expected] of [['kommonitor-node-module_Anzahl-kumuliert.js', 2],
+  ['kommonitor-node-module_Anzahl-kumuliert_Alterskohorten.js', 1]]) {
+  test('maintainer compatibility executes unchanged corona ' + file, async () => {
+    useCorona(file);
+    const id = await corona();
+    assert.equal(f.puts.length, 2);
+    for (const put of f.puts) {
+      assert.equal(put.body.indicatorValues[0].valueMapping[0].indicatorValue, expected);
+      const sources = put.body.privateResult.targetTimes[0].sources;
+      const source = sources.find(s => s.resourceId === 'covid' && s.selector.type === 'FEATURE_COLLECTION');
+      assert.equal(source.readMode, 'UNDATED'); assert.equal(source.date, null);
+      assert.deepEqual(source.usedRecords.map(r => r.recordId), ['record-early', 'record-older', 'record-future']);
+      assert.ok(source.usedRecords.every(r => r.geometryDate === null && r.validStartDate === null
+        && r.validEndDate === null && r.valueTimes.length === 0));
+    }
+    await f.engine.getDefaultIndicatorComputation(id, await f.principal('token-a-fresh'));
+    assert.ok(f.calls.filter(c => c.path === '/georesources/covid/allFeatures').every(c => ['token-a','token-a-fresh'].includes(c.token)));
+  });
+}
+
+test('maintainer compatibility executes unchanged RNK with unused fs import', async () => {
+  addScript(fs.readFileSync(path.join(__dirname, '../resources/example-scripts/kommonitor-node-module_Versiegelungsgrad-nach-RNK.js'), 'utf8'));
+  const rnk = '619de1fd-c706-42d4-99db-f9b9972e110f';
+  options.mutateBody = (body, url) => {
+    if (url.startsWith('/georesources/' + rnk + '/')) for (const feature of body.features) {
+      feature.properties.code = 10;
+      feature.geometry.coordinates = [[[-0.1, -0.1], [0.5, -0.1], [0.5, 1.1], [-0.1, 1.1], [-0.1, -0.1]]];
+    }
+  };
+  await standard({ scriptId: 'probe', baseIndicatorIds: [], georesourceIds: [rnk] });
+  assert.equal(f.puts.length, 2);
+  assert.ok(f.puts.every(p => Math.abs(p.body.indicatorValues[0].valueMapping[0].indicatorValue - 30) < 1e-9));
+  assert.ok(f.puts.every(p => p.body.privateResult.codeBindings[0].sha256 === sha(f.scripts.probe)));
+});
+
+for (const change of ['permission', 'feature', 'record', 'lifetime']) test('allFeatures retrieval revalidates ' + change, async () => {
+  useCorona(); const id = await corona();
+  if (change === 'permission') f.denied.add('/georesources/covid/allFeatures');
+  else options.mutateBody = (body, url) => {
+    coronaData(body, url);
+    if (url !== '/georesources/covid/allFeatures') return;
+    if (change === 'feature') body.features.shift();
+    if (change === 'record') body.features[0].id = 'replacement';
+    if (change === 'lifetime') body.features[0].properties.validEndDate = '2025-12-31';
+  };
+  await assert.rejects(async () => f.engine.getDefaultIndicatorComputation(id, await f.principal('token-a-fresh')), e => e.status === 404);
+});
+
+test('allFeatures denied before execution cannot persist', async () => {
+  useCorona(); f.denied.add('/georesources/covid/allFeatures');
+  await assert.rejects(() => corona()); assert.equal(f.puts.length, 0);
+});
+
+test('allFeatures revocation before persistence prevents every PUT', async () => {
+  useCorona(); let reads = 0;
+  options.mutateBody = (body, url) => {
+    coronaData(body, url);
+    if (url === '/georesources/covid/allFeatures' && ++reads > 2) body.features.shift();
+  };
+  await assert.rejects(() => corona()); assert.equal(f.puts.length, 0);
+});
+
+test('allFeatures additional grants preserve used records', async () => {
+  useCorona(); const id = await corona();
+  options.mutateBody = (body, url) => {
+    coronaData(body, url);
+    if (url === '/georesources/covid/allFeatures') body.features.push({ ...structuredClone(body.features[0]), id: 'additional-record' });
+  };
+  await f.engine.getDefaultIndicatorComputation(id, await f.principal('token-a-fresh'));
+});
+
+test('allFeatures retains distinct validity records sharing a feature identity', async () => {
+  useCorona(); let removed = false;
+  options.mutateBody = (body, url) => {
+    coronaData(body, url);
+    if (url !== '/georesources/covid/allFeatures' || removed) return;
+    const historical = structuredClone(body.features[0]);
+    historical.id = 'earlier-record'; historical.properties.validStartDate = '2020-01-01';
+    historical.properties.validEndDate = '2024-12-31'; body.features.push(historical);
+  };
+  const id = await corona();
+  const source = f.puts[0].body.privateResult.targetTimes[0].sources.find(s => s.resourceId === 'covid');
+  assert.equal(source.usedRecords.filter(r => r.featureId === 'early').length, 2);
+  removed = true;
+  await assert.rejects(async () => f.engine.getDefaultIndicatorComputation(id, await f.principal('token-a-fresh')), e => e.status === 404);
+});
+
+test('unused legacy fs import exposes no filesystem even when access failure is caught', async () => {
+  addScript(`const fs=require('fs'); exports.computeIndicator=async function(date,units){
+    try{fs.readFileSync('/free-file');}catch(e){} return units; };`);
+  await assert.rejects(() => standard({ scriptId: 'probe' })); assert.equal(f.puts.length, 0);
+});
+
+test('unchanged maintainer script still needs an explicit allowed digest', async () => {
+  useCorona(); process.env.PE_ALLOWED_SCRIPT_DIGESTS = '{}';
+  await assert.rejects(() => corona()); assert.equal(f.puts.length, 0);
+  assert.ok(!f.calls.some(c => c.path === '/georesources/covid/allFeatures'));
+});
+
+test('allFeatures cannot cross actor boundaries', async () => {
+  useCorona(); const id = await corona();
+  await assert.rejects(async () => f.engine.getDefaultIndicatorComputation(id, await f.principal('token-b')), e => e.status === 404);
+});
+
+for (const suffix of ['/allFeatures/export', '/allFeatures/free', '/allFeatures?unbound=true']) {
+  test('allFeatures bridge rejects unbound route ' + suffix, async () => {
+    addScript(`const axios=require('axios'); exports.computeIndicator=async function(date,units){
+      try{await axios.get(process.env.KOMMONITOR_DATA_MANAGEMENT_URL_GET+'/georesources/covid${suffix}');}catch(e){} return units; };`);
+    await assert.rejects(() => standard({ scriptId: 'probe' })); assert.equal(f.puts.length, 0);
+    assert.ok(!f.calls.some(c => c.path === '/georesources/covid' + suffix));
+  });
+}
+
 test('original persister must bind actual private provenance to the PUT', async () => {
   const id = await standard();
   assert.equal(f.puts.length, 2);

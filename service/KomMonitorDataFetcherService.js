@@ -303,6 +303,9 @@ exports.readScriptRequest = function(url, context) {
   const prefix = target.pathname.replace(/\/$/, '');
   if (!parsed.pathname.startsWith(prefix + '/')) throw contexts.failure(403, 'Unbound script request');
   const path = parsed.pathname.slice(prefix.length);
+  // The personal DM endpoint returns all authorized validity records. Preserve
+  // its undated geometry/record semantics through the same capture and recheck.
+  if (/^\/georesources\/[^/]+\/allFeatures$/.test(path)) return read(base, path, context, 'features');
   const match = path.match(/^\/(?:spatial-units\/[^/]+|georesources\/[^/]+|indicators\/[^/]+\/[^/]+)\/(\d{4})\/(\d{1,2})\/(\d{1,2})$/);
   if (match) return read(base, path, context, 'features', `${match[1]}-${match[2].padStart(2, '0')}-${match[3].padStart(2, '0')}`);
   if (!/^\/(?:spatial-units|(?:indicators|georesources)\/[^/]+|process-scripts\/[^/]+\/scriptCode)$/.test(path)) throw contexts.failure(403, 'Unsupported script read');

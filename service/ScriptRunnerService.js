@@ -28,6 +28,7 @@ exports.open = async function(code, scriptId, principal) {
   fs.writeFileSync(filename, bytes, { mode: 0o600 });
   // This child receives public computation configuration only, never the parent's credentials.
   const env = { NODE_ENV: 'production', DISABLE_LOGS: 'true',
+    KOMMONITOR_DATA_MANAGEMENT_URL: process.env.KOMMONITOR_DATA_MANAGEMENT_URL_GET || '',
     KOMMONITOR_DATA_MANAGEMENT_URL_GET: process.env.KOMMONITOR_DATA_MANAGEMENT_URL_GET || '' };
   for (const name of ['FEATURE_ID_PROPERTY_NAME', 'FEATURE_NAME_PROPERTY_NAME']) if (process.env[name]) env[name] = process.env[name];
   const child = fork(path.join(__dirname, 'ScriptWorkerService.js'), [filename], {
@@ -43,6 +44,11 @@ exports.open = async function(code, scriptId, principal) {
   const startup = setTimeout(() => { readyReject(contexts.failure(500, 'Script startup timed out')); child.kill(); }, timeout);
   function send(message) { if (child.connected) child.send(message, () => {}); }
   child.on('message', async message => {
+    if (message.kind === 'violation') {
+      try { contexts.withExecution(job, principal, () => contexts.invalidate()); }
+      catch (_) { /* Closed execution cannot publish further results. */ }
+      return;
+    }
     if (message.kind === 'ready') { clearTimeout(startup); readyResolve(); return; }
     if (message.kind === 'fatal') { clearTimeout(startup); readyReject(contexts.failure(500, 'Script module failed')); child.kill(); return; }
     if (message.kind === 'log') {
