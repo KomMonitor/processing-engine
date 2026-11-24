@@ -149,6 +149,19 @@ function preparePrivate(metadata, unit, dates, geojson, context) {
 exports.canonicalize = canonicalize;
 exports.outputDigest = outputDigest;
 
+exports.prepareCompletePrivatePut = function(metadata, spatialUnitId, dates, results, principal) {
+  const matches = [...results].map(([key, geojson]) => ({ unit: JSON.parse(key), geojson }))
+    .filter(({ unit }) => unit.spatialUnitId === spatialUnitId);
+  if (matches.length !== 1) throw contexts.failure(409, 'Unique computed target required');
+  const [{ unit, geojson }] = matches;
+  const prepared = preparePrivate(metadata, unit, dates, geojson, principal);
+  if (!prepared) throw contexts.failure(403, 'Private execution binding unavailable');
+  const { body } = prepared;
+  if (!body.indicatorValues.length || body.indicatorValues.some(row => row.valueMapping.length !== dates.length)) {
+    throw contexts.failure(409, 'Complete target values required');
+  }
+  return structuredClone(body);
+};
 
  const KmHelper = require("../resources/KmHelper");
 

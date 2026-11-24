@@ -19,12 +19,14 @@ function remember(map, unit, result, date) {
   const key = JSON.stringify(unit);
   map.set(key, append(map.get(key), result, date));
 }
-exports.executeDefaultComputation = async function(job, scriptId, indicatorId, dates, indicatorIds, geoIds, properties, aggregate, principal) {
+async function withDefaultComputation(input, principal, reportProgress, consume) {
+  const { scriptId, targetIndicatorId: indicatorId, targetDates: dates, baseIndicatorIds: indicatorIds,
+    georesourceIds: geoIds, defaultProcessProperties: properties, useAggregationForHigherSpatialUnits: aggregate } = input;
   principal = contexts.requirePrincipal(principal);
   const code = await fetcher.fetchScriptCodeById(source(), scriptId, principal);
-  progress.persistJobProgress(job.id, 'defaultComputation', 20);
+  reportProgress(20);
   const metadata = await fetcher.fetchIndicatorMetadataById(source(), indicatorId, principal);
-  progress.persistJobProgress(job.id, 'defaultComputation', 40);
+  reportProgress(40);
   const script = await runner.open(code, scriptId, principal);
   const results = new Map();
   try {
@@ -50,15 +52,40 @@ exports.executeDefaultComputation = async function(job, scriptId, indicatorId, d
           remember(results, unit, value, date);
         }
       }
-      progress.persistJobProgress(job.id, 'defaultComputation', 70);
+      reportProgress(70);
     }
     await fetcher.verifyInputs(contexts.state().inputs, principal);
-    progress.persistJobProgress(job.id, 'defaultComputation', 80);
-    const result = await persister.putIndicatorForSpatialUnits(process.env.KOMMONITOR_DATA_MANAGEMENT_URL_CRUD,
-      metadata, dates, results, principal);
-    progress.persistJobProgress(job.id, 'defaultComputation', 90);
-    return result;
+    reportProgress(80);
+    return await consume(metadata, results, principal);
   } finally { script.close(); }
+}
+
+exports.executeDefaultComputation = async function(job, scriptId, indicatorId, dates, indicatorIds, geoIds, properties, aggregate, principal) {
+  const input = { scriptId, targetIndicatorId: indicatorId, targetDates: dates, baseIndicatorIds: indicatorIds,
+    georesourceIds: geoIds, defaultProcessProperties: properties, useAggregationForHigherSpatialUnits: aggregate };
+  const reportProgress = value => progress.persistJobProgress(job.id, 'defaultComputation', value);
+  return withDefaultComputation(input, principal, reportProgress, async (metadata, results, authenticated) => {
+    const result = await persister.putIndicatorForSpatialUnits(process.env.KOMMONITOR_DATA_MANAGEMENT_URL_CRUD,
+      metadata, dates, results, authenticated);
+    reportProgress(90);
+    return result;
+  });
+};
+
+// Prepare a single in-memory body using the standard authenticated execution and target policy.
+exports.prepareDefaultComputationPut = async function(spatialUnitId) {
+  const { input, targets } = contexts.privateState();
+  if (contexts.state().type !== 'defaultComputation'
+      || !targets.some(target => target.indicatorId === input.targetIndicatorId && target.spatialUnitId === spatialUnitId)) {
+    throw contexts.failure(403, 'Private target binding unavailable');
+  }
+  const dates = input.targetDates;
+  if (!Array.isArray(dates) || !dates.length || new Set(dates).size !== dates.length) {
+    throw contexts.failure(400, 'Exact target dates required');
+  }
+  if (dates.length > 256) throw contexts.failure(413, 'Private result limits exceeded');
+  return withDefaultComputation(input, contexts.current(), () => {}, (metadata, results, principal) =>
+    persister.prepareCompletePrivatePut(metadata, spatialUnitId, dates, results, principal));
 };
 exports.executeCustomizedComputation = async function(job, scriptId, date, indicatorIds, geoIds, space, properties, principal) {
   principal = contexts.requirePrincipal(principal);

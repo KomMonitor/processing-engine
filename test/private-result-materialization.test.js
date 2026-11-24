@@ -6,6 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { fixture } = require('./support/runtime');
+const execution = require('../service/ScriptExecutionHelperService');
 const persist = require('../service/KomMonitorIndicatorPersistanceService');
 const fetcher = require('../service/KomMonitorDataFetcherService');
 const wire = require('./private-result-wire-v1.json');
@@ -226,6 +227,89 @@ test('date chunks use unique write IDs, confirmed generations and preserve prece
     assert.deepEqual(parts.map(p => p.body.privateResult.targetTimes.map(t => t.timestamp)), dates.map(d => [d]));
     assert.deepEqual([...f.manifests.get(level).keys()], dates);
   }
+});
+async function prepareDefaultPut(input, spatialUnitId = 'low') {
+  const type = 'defaultComputation';
+  const data = f.contexts.create(input, type, await f.principal('token-a'));
+  const job = { id: 'internal', data };
+  try {
+    return await f.contexts.run(job, type, (principal, { input: bound }) => {
+      if (execution.prepareDefaultComputationPut) return execution.prepareDefaultComputationPut(spatialUnitId);
+      return execution.executeDefaultComputation(job, bound.scriptId, bound.targetIndicatorId, bound.targetDates,
+        bound.baseIndicatorIds, bound.georesourceIds, bound.defaultProcessProperties,
+        bound.useAggregationForHigherSpatialUnits, principal);
+    });
+  } finally {
+    f.contexts.discard(data.origin.contextId);
+  }
+}
+test('internal default computation yields one complete private body without persistence', async () => {
+  const dates = [f.date, '2026-02-01'];
+  options.derivedSource = true;
+  f.generations.set('low', 4);
+  addScript(`const km=require('kmhelper');
+    exports.computeIndicator=(date,units,indicators)=>{
+      for(const feature of units.features) {
+        const value=indicators.get('base').features.find(source=>source.properties.ID===feature.properties.ID);
+        km.setIndicatorValue(feature,date,date==='2026-01-01' ? km.getIndicatorValue(value,date) : null);
+      }
+      return units;
+    };`);
+  const body = await prepareDefaultPut({ ...f.defaultInput, scriptId: 'probe', targetDates: dates });
+  assert.equal(f.calls.filter(call => call.method === 'PUT').length, 0);
+  assert.equal(f.producerRequests(), 0);
+  assert.equal(f.generations.get('low'), 4);
+  assert.equal(f.queues.get('defaultComputation').serialized.length, 0);
+  assert.equal(body.applicableSpatialUnit, 'low');
+  assert.equal(body.ownerId, 'owner');
+  assert.equal(body.isPublic, false);
+  assert.deepEqual(body.permissions, ['bounded-readers']);
+  assert.deepEqual(body.indicatorValues, [{ spatialReferenceKey: 'a', valueMapping: dates.map((timestamp, index) =>
+    ({ timestamp, indicatorValue: index ? null : f.values.a })) }]);
+  assert.ok(valid(body.privateResult, schemas.PrivateResultWriteInput));
+  assert.equal(body.privateResult.expectedGeneration, 4);
+  assert.equal(body.privateResult.actorSubject, 'A');
+  assert.equal(body.privateResult.producerId, 'kommonitor-private-result-pe');
+  assert.equal(body.privateResult.codeBindings[0].sha256, sha(f.scripts.probe));
+  assert.equal(body.privateResult.outputDigest, persist.outputDigest('target', 'low', body));
+  assert.deepEqual(body.privateResult.targetTimes.map(time => time.timestamp), dates);
+  for (const { sources } of body.privateResult.targetTimes) {
+    assert.ok(sources.some(source => source.sourceJoinId === 'actual-base-low' && source.privateResultGeneration === 3
+      && source.privateResultRevision === '00000000-0000-4000-8000-000000000003'));
+  }
+  assert.ok(f.calls.filter(call => call.method === 'GET').every(call => call.token === 'token-a'));
+});
+for (const state of ['BLOCKED', 'FAILED']) test('closed target rejects normal and internal computation: ' + state, async () => {
+  f.generations.set('low', 4);
+  options.mutateBody = (body, url) => {
+    if (url === '/indicators/target') body.applicableSpatialUnits[0].privateResultState = state;
+  };
+  const flags = { maintenanceTicket: 'caller-ticket', expectedGeneration: 4, verified: true };
+  await assert.rejects(() => standard(flags));
+  await assert.rejects(() => prepareDefaultPut({ ...f.defaultInput, ...flags }), error => error.status === 409);
+  assert.equal(f.calls.filter(call => call.method === 'PUT').length, 0);
+  assert.equal(f.producerRequests(), 0);
+  assert.equal(f.generations.get('low'), 4);
+});
+test('internal default body rejects a missing target value and an unbound spatial unit', async () => {
+  addScript(`exports.computeIndicator=(date,units)=>{
+    for(const feature of units.features) delete feature.properties['DATE_'+date];
+    return units;
+  };`);
+  await assert.rejects(() => prepareDefaultPut({ ...f.defaultInput, scriptId: 'probe' }), error => error.status === 409);
+  await assert.rejects(() => prepareDefaultPut(f.defaultInput, 'unbound'), error => error.status === 403);
+  assert.equal(f.calls.filter(call => call.method === 'PUT').length, 0);
+  assert.equal(f.producerRequests(), 0);
+});
+test('internal default body revalidates the actual source record before returning it', async () => {
+  let reads = 0;
+  options.mutateBody = (body, url) => {
+    if (url.startsWith('/indicators/base/low/') && ++reads > 1) body.features[0].id = 'changed-record';
+  };
+  await assert.rejects(() => prepareDefaultPut(f.defaultInput), error => error.status === 403);
+  assert.ok(reads >= 2);
+  assert.equal(f.calls.filter(call => call.method === 'PUT').length, 0);
+  assert.equal(f.producerRequests(), 0);
 });
 test('unconfirmed generation stops before a subsequent chunk', async () => {
   options.badAcknowledgement = true;
