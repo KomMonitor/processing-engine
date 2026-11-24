@@ -97,7 +97,7 @@ async function producerAuthorization() {
     return 'Bearer ' + token;
   } catch (_) { throw contexts.failure(503, 'Private result producer unavailable'); }
 }
-function preparePrivate(metadata, unit, dates, geojson, context) {
+function preparePrivate(metadata, unit, dates, geojson, context, recoveryTarget) {
   const passedJoin = metadata.applicableSpatialUnits?.find(j => j.spatialUnitId === unit.spatialUnitId);
   const active = contexts.state();
   const capture = active ? contexts.privateState() : null;
@@ -121,16 +121,25 @@ function preparePrivate(metadata, unit, dates, geojson, context) {
     throw contexts.failure(503, 'Private target policy unavailable');
   }
   const join = stored.applicableSpatialUnits?.find(j => j.spatialUnitId === unit.spatialUnitId);
-  if (join && (join.privateResultState !== 'ACTIVE' || !Number.isSafeInteger(join.privateResultGeneration) || join.privateResultGeneration < 1)) {
+  if (recoveryTarget) {
+    if (recoveryTarget.spatialUnitName !== unit.spatialUnitLevel ||
+        (join && (join.privateResultGeneration !== recoveryTarget.generation ||
+         !['BLOCKED', 'FAILED'].includes(join.privateResultState)))) {
+      throw contexts.failure(409, 'Prepared private target changed');
+    }
+  } else if (join && (join.privateResultState !== 'ACTIVE' || !Number.isSafeInteger(join.privateResultGeneration) || join.privateResultGeneration < 1)) {
     throw contexts.failure(409, 'Private target is not a new or active join');
   }
-  const policy = join || stored;
+  const policy = recoveryTarget ? { ...recoveryTarget, isPublic: false } : join || stored;
   if (policy.isPublic !== false || !Array.isArray(policy.permissions) || typeof policy.ownerId !== 'string' || !policy.ownerId) {
     throw contexts.failure(409, 'Private target policy unavailable');
   }
   const key = JSON.stringify([stored.indicatorId, unit.spatialUnitId]);
   if (!capture.generations.has(key)) capture.generations.set(key, join ? join.privateResultGeneration : 0);
   const body = buildPutRequestBody(dates, unit.spatialUnitLevel, geojson, stored);
+  if (recoveryTarget) {
+    Object.assign(body, { ownerId: policy.ownerId, permissions: policy.permissions, isPublic: false });
+  }
   const sources = fetcher.privateManifest(capture);
   // The same complete input set is conservatively bound to every written time.
   const times = [...new Set(body.indicatorValues.flatMap(row => row.valueMapping.map(v => v.timestamp)))];
@@ -139,7 +148,8 @@ function preparePrivate(metadata, unit, dates, geojson, context) {
   const origin = { version: 1, policy: 'PRIVATE_SOURCE_BOUND', executionId: active.id,
     executionType: capture.type === 'technical' ? 'TECHNICAL' : 'PERSONAL', actorSubject: capture.owner,
     producerId: 'kommonitor-private-result-pe', targetSpatialUnitId: unit.spatialUnitId,
-    expectedGeneration: capture.generations.get(key), writeId: randomUUID(),
+    expectedGeneration: recoveryTarget?.generation ?? capture.generations.get(key),
+    writeId: recoveryTarget?.ticketId ?? randomUUID(),
     outputDigest: outputDigest(stored.indicatorId, unit.spatialUnitId, body), codeBindings: structuredClone(executed),
     targetTimes: times.map(timestamp => ({ timestamp, sources: structuredClone(sources) })) };
   if (Buffer.byteLength(canonicalize(origin)) > 8388608) throw contexts.failure(413, 'Private result limits exceeded');
@@ -148,13 +158,14 @@ function preparePrivate(metadata, unit, dates, geojson, context) {
 }
 exports.canonicalize = canonicalize;
 exports.outputDigest = outputDigest;
+exports.producerAuthorization = producerAuthorization;
 
-exports.prepareCompletePrivatePut = function(metadata, spatialUnitId, dates, results, principal) {
+exports.prepareCompletePrivatePut = function(metadata, spatialUnitId, dates, results, principal, recoveryTarget) {
   const matches = [...results].map(([key, geojson]) => ({ unit: JSON.parse(key), geojson }))
     .filter(({ unit }) => unit.spatialUnitId === spatialUnitId);
   if (matches.length !== 1) throw contexts.failure(409, 'Unique computed target required');
   const [{ unit, geojson }] = matches;
-  const prepared = preparePrivate(metadata, unit, dates, geojson, principal);
+  const prepared = preparePrivate(metadata, unit, dates, geojson, principal, recoveryTarget);
   if (!prepared) throw contexts.failure(403, 'Private execution binding unavailable');
   const { body } = prepared;
   if (!body.indicatorValues.length || body.indicatorValues.some(row => row.valueMapping.length !== dates.length)) {

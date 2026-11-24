@@ -81,7 +81,7 @@ exports.executeDefaultComputation = async function(job, scriptId, indicatorId, d
 };
 
 // Prepare a single in-memory body using the standard authenticated execution and target policy.
-exports.prepareDefaultComputationPut = async function(spatialUnitId) {
+exports.prepareDefaultComputationPut = async function(spatialUnitId, recoveryTarget) {
   const { input, targets } = contexts.privateState();
   if (contexts.state().type !== 'defaultComputation'
       || !targets.some(target => target.indicatorId === input.targetIndicatorId && target.spatialUnitId === spatialUnitId)) {
@@ -92,8 +92,16 @@ exports.prepareDefaultComputationPut = async function(spatialUnitId) {
     throw contexts.failure(400, 'Exact target dates required');
   }
   if (dates.length > 256) throw contexts.failure(413, 'Private result limits exceeded');
+  if (recoveryTarget && (
+    recoveryTarget.indicatorId !== input.targetIndicatorId ||
+    recoveryTarget.spatialUnitId !== spatialUnitId ||
+    recoveryTarget.actorSubject !== contexts.current().sub ||
+    contexts.current().executionType !== 'interactive' ||
+    !Array.isArray(recoveryTarget.targetTimes) ||
+    JSON.stringify([...recoveryTarget.targetTimes].sort()) !== JSON.stringify([...dates].sort())
+  )) throw contexts.failure(403, 'Private recovery target binding unavailable');
   return withDefaultComputation(input, contexts.current(), () => {}, (metadata, results, principal) =>
-    persister.prepareCompletePrivatePut(metadata, spatialUnitId, dates, results, principal));
+    persister.prepareCompletePrivatePut(metadata, spatialUnitId, dates, results, principal, recoveryTarget));
 };
 exports.executeCustomizedComputation = async function(job, scriptId, date, indicatorIds, geoIds, space, properties, principal) {
   principal = contexts.requirePrincipal(principal);

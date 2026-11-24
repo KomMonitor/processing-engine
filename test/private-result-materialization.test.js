@@ -4,10 +4,12 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { spawnSync } = require('node:child_process');
 const { createHash } = require('node:crypto');
 const { fixture } = require('./support/runtime');
 const execution = require('../service/ScriptExecutionHelperService');
 const persist = require('../service/KomMonitorIndicatorPersistanceService');
+const recovery = require('../service/PrivateResultRecoveryService');
 const fetcher = require('../service/KomMonitorDataFetcherService');
 const wire = require('./private-result-wire-v1.json');
 const schemas = require('./private-result-schemas-v1.json');
@@ -361,13 +363,13 @@ test('date chunks use unique write IDs, confirmed generations and preserve prece
     assert.deepEqual([...f.manifests.get(level).keys()], dates);
   }
 });
-async function prepareDefaultPut(input, spatialUnitId = 'low') {
+async function prepareDefaultPut(input, spatialUnitId = 'low', recoveryTarget) {
   const type = 'defaultComputation';
   const data = f.contexts.create(input, type, await f.principal('token-a'));
   const job = { id: 'internal', data };
   try {
     return await f.contexts.run(job, type, (principal, { input: bound }) => {
-      if (execution.prepareDefaultComputationPut) return execution.prepareDefaultComputationPut(spatialUnitId);
+      if (execution.prepareDefaultComputationPut) return execution.prepareDefaultComputationPut(spatialUnitId, recoveryTarget);
       return execution.executeDefaultComputation(job, bound.scriptId, bound.targetIndicatorId, bound.targetDates,
         bound.baseIndicatorIds, bound.georesourceIds, bound.defaultProcessProperties,
         bound.useAggregationForHigherSpatialUnits, principal);
@@ -423,6 +425,74 @@ for (const state of ['BLOCKED', 'FAILED']) test('closed target rejects normal an
   assert.equal(f.calls.filter(call => call.method === 'PUT').length, 0);
   assert.equal(f.producerRequests(), 0);
   assert.equal(f.generations.get('low'), 4);
+});
+
+function preparedRecoveryTarget() {
+  return {
+    ticketId: '00000000-0000-4000-8000-000000000021',
+    pendingRevision: '00000000-0000-4000-8000-000000000020',
+    indicatorId: 'target', spatialUnitId: 'low', spatialUnitName: 'low', generation: 4,
+    actorSubject: 'A', targetTimes: [f.date], ownerId: 'owner', permissions: ['bounded-readers']
+  };
+}
+
+test('a prepared recovery computes the complete blocked target and binds the ticket without PUT', async () => {
+  f.generations.set('low', 4);
+  options.mutateBody = (body, url) => {
+    if (url === '/indicators/target') body.applicableSpatialUnits[0].privateResultState = 'BLOCKED';
+  };
+  const target = preparedRecoveryTarget();
+  const body = await prepareDefaultPut(f.defaultInput, 'low', target);
+  assert.equal(body.privateResult.writeId, target.ticketId);
+  assert.equal(body.privateResult.expectedGeneration, target.generation);
+  assert.equal(body.privateResult.outputDigest, persist.outputDigest('target', 'low', body));
+  assert.equal(f.puts.length, 0);
+  assert.equal(f.producerRequests(), 0);
+  assert.equal(f.generations.get('low'), 4);
+});
+
+test('the local recovery adapter keeps the producer separate and bypasses job persistence', async () => {
+  f.generations.set('low', 4);
+  options.mutateBody = (body, url) => {
+    if (url === '/indicators/target') body.applicableSpatialUnits[0].privateResultState = 'FAILED';
+  };
+  const target = preparedRecoveryTarget();
+  const result = await recovery.prepare({
+    target, input: f.defaultInput, actorAuthorization: 'Bearer token-a'
+  });
+  assert.equal(result.body.privateResult.writeId, target.ticketId);
+  assert.equal(result.body.privateResult.actorSubject, target.actorSubject);
+  assert.equal(result.producerAuthorization, 'Bearer synthetic-parent-producer-token');
+  assert.equal(f.puts.length, 0);
+  assert.equal(f.queues.get('defaultComputation').serialized.length, 0);
+  assert.equal(f.producerRequests(), 1);
+});
+
+test('the local recovery adapter rejects a different actor, target time, or observed generation', async () => {
+  const target = preparedRecoveryTarget();
+  const invocation = { target, input: f.defaultInput, actorAuthorization: 'Bearer token-a' };
+  await assert.rejects(() => recovery.prepare({
+    ...invocation, target: { ...target, actorSubject: 'B' }
+  }), error => error.status === 403);
+  await assert.rejects(() => recovery.prepare({
+    ...invocation, target: { ...target, targetTimes: ['2025-01-01'] }
+  }), error => error.status === 403);
+  f.generations.set('low', 3);
+  options.mutateBody = (body, url) => {
+    if (url === '/indicators/target') body.applicableSpatialUnits[0].privateResultState = 'BLOCKED';
+  };
+  await assert.rejects(() => recovery.prepare(invocation), error => error.status === 409);
+  assert.equal(f.puts.length, 0);
+  assert.equal(f.producerRequests(), 0);
+});
+
+test('the local recovery command returns one status without echoing invalid input', () => {
+  const child = spawnSync(process.execPath, [require.resolve('../service/PrivateResultRecoveryService')], {
+    input: 'synthetic-invalid-invocation', encoding: 'utf8', timeout: 10000
+  });
+  assert.equal(child.status, 1);
+  assert.deepEqual(JSON.parse(child.stdout), { status: 400 });
+  assert.equal(child.stderr.includes('synthetic-invalid-invocation'), false);
 });
 test('internal default body rejects a missing target value and an unbound spatial unit', async () => {
   addScript(`exports.computeIndicator=(date,units)=>{

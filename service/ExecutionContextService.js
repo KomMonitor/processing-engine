@@ -44,25 +44,38 @@ function config(principal) {
 }
 function current() { return running.getStore()?.principal; }
 function state() { return running.getStore()?.job; }
-function create(input, type, principal) {
+function createJob(input, type, principal) {
   requirePrincipal(principal);
   const id = randomUUID();
   const job = { id, type, owner: principal.sub, executionType: principal.executionType,
     input: structuredClone(input), inputs: [], scripts: [], complete: false, failed: false,
     progress: 0, logs: [], integration: [], createdAt: Date.now(), running: false };
-  jobs.set(id, job);
   let targets;
   try {
     targets = JSON.parse(process.env.PE_PRIVATE_RESULT_TARGETS || '[]');
     if (!Array.isArray(targets) || targets.some(t => !t || ['indicatorId','spatialUnitId','scriptId'].some(k => typeof t[k] !== 'string' || !t[k] || t[k].length > 255)
         || !/^[0-9a-f]{64}$/.test(t.sha256)) || new Set(targets.map(t => JSON.stringify([t.indicatorId,t.spatialUnitId]))).size !== targets.length) throw Error();
-  } catch (_) { jobs.delete(id); throw failure(503, 'Private result binding unavailable'); }
+  } catch (_) { throw failure(503, 'Private result binding unavailable'); }
   captured.set(job, { input: structuredClone(input), owner: principal.sub, type: principal.executionType,
     targets: structuredClone(targets), reads: [], codes: [], invalid: false, records: 0, generations: new Map() });
+  return job;
+}
+function create(input, type, principal) {
+  const job = createJob(input, type, principal);
+  const id = job.id;
+  jobs.set(id, job);
   const expiry = setTimeout(() => secrets.delete(id), Math.max(1, Math.min(principal.expiresAt - Date.now(), 2147483647)));
   expiry.unref();
   secrets.set(id, { token: principals.get(principal), expiresAt: principal.expiresAt, expiry });
   return { origin: { version: 1, contextId: id, owner: job.owner, executionType: job.executionType } };
+}
+async function withUnqueuedDefaultComputation(input, principal, work) {
+  const job = createJob(input, 'defaultComputation', principal);
+  try {
+    return await withExecution(job, principal, work);
+  } finally {
+    require('./ProgressHelperService').remove(job);
+  }
 }
 function origin(queuedJob, type) {
   const source = queuedJob?.data?.origin;
@@ -194,4 +207,4 @@ const cleanup = setInterval(() => {
 }, 60000);
 cleanup.unref();
 module.exports = { authenticate, requirePrincipal, config, current, state, create, origin, run, authorize, middleware, record, discard, failure, withExecution,
-  privateState, codeExecuted, invalidate, isScriptRead, phase };
+  privateState, codeExecuted, invalidate, isScriptRead, phase, withUnqueuedDefaultComputation };
