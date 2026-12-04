@@ -175,7 +175,7 @@ async function fixture(options = {}) {
     }
     options.mutateBody?.(body, req.url);
     options.mutateHeaders?.(responseHeaders, req.url);
-    res.writeHead(200, responseHeaders); res.end(JSON.stringify(options.wrapResponse ? options.wrapResponse(body) : body));
+    res.writeHead(req.method === 'PUT' ? (options.putStatus || 200) : 200, responseHeaders); res.end(JSON.stringify(options.wrapResponse ? options.wrapResponse(body) : body));
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const base = 'http://127.0.0.1:' + server.address().port;

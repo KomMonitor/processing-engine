@@ -55,7 +55,11 @@ const corsOptions = {
 
 // Every computation entry and output uses active introspection, even when an old
 // deployment disables the generic helper's POST-only switch. Documentation stays public.
-app.use(['/script-engine', '/processing/script-engine'], require('./service/ExecutionContextService').middleware);
+const authenticate = require('./service/ExecutionContextService').middleware;
+app.use(['/script-engine', '/processing/script-engine'], (req, res, next) => {
+  if (req.method === 'OPTIONS') return next();
+  return authenticate(req, res, next);
+});
 app.use(['/tmp', '/processing/tmp'], (req, res) => res.status(404).end());
 
 // app.use(cors());

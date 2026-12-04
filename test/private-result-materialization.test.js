@@ -514,7 +514,16 @@ test('internal default body revalidates the actual source record before returnin
   assert.equal(f.calls.filter(call => call.method === 'PUT').length, 0);
   assert.equal(f.producerRequests(), 0);
 });
-test('unconfirmed generation stops before a subsequent chunk', async () => {
+test('201 confirms the stored generation before the next date chunk', async () => {
+  options.putStatus = 201;
+  await standard({ targetDates: [f.date, '2026-02-01'] });
+  for (const level of ['low', 'high']) {
+    const chunks = f.puts.filter(p => p.body.privateResult.targetSpatialUnitId === level);
+    assert.deepEqual(chunks.map(p => p.body.privateResult.expectedGeneration), [0, 1]);
+  }
+});
+for (const status of [200, 201]) test('unconfirmed generation stops after PUT ' + status, async () => {
+  options.putStatus = status;
   options.badAcknowledgement = true;
   await assert.rejects(() => standard({ targetDates: [f.date,'2026-02-01'] })); assert.equal(f.puts.length, 1);
 });

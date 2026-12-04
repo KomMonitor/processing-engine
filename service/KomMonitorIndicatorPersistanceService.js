@@ -366,9 +366,9 @@ async function buildAndExecutePutRequest(baseUrlPath, targetIndicatorMetadata, t
     .then(async response => {
       // response.data should be the respective GeoJSON as String
       KmHelper.log("Received response code " + response.status);
-      if (response.status == 200){
+      if (response.status === 200 || response.status === 201){
         if (prepared) {
-          // A 200 alone does not establish the generation for a subsequent chunk.
+          // The PUT status alone does not establish the generation for a subsequent chunk.
           const confirmation = encryption.decryptAPIResponseIfRequired(await axios.get(baseUrlPath + '/indicators/' + encodeURIComponent(targetIndicatorId), contexts.config(context))).data;
           const joined = confirmation?.applicableSpatialUnits?.find(j => j.spatialUnitId === targetSpatialUnitId);
           const expected = putRequestBody.privateResult.expectedGeneration + 1;

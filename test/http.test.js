@@ -22,6 +22,20 @@ for (const path of paths) test('GET authentication covers ' + path, async () => 
   const response = await fetch(base + path);
   assert.equal(response.status, 401);
 });
+for (const prefix of ['/script-engine', '/processing/script-engine']) {
+  test('CORS preflight allows authenticated POST on ' + prefix, async () => {
+    const url = base + prefix + '/defaultIndicatorComputation';
+    const response = await fetch(url, { method: 'OPTIONS', headers: {
+      Origin: 'https://client.test', 'Access-Control-Request-Method': 'POST',
+      'Access-Control-Request-Headers': 'authorization'
+    } });
+    assert.equal(response.status, 204);
+    assert.equal(response.headers.get('access-control-allow-origin'), '*');
+    assert.match(response.headers.get('access-control-allow-methods'), /\bPOST\b/);
+    assert.match(response.headers.get('access-control-allow-headers'), /\bauthorization\b/i);
+    assert.equal((await fetch(url, { method: 'POST' })).status, 401);
+  });
+}
 for (const token of ['not-active', 'expired', 'no-subject', 'no-role']) test('invalid GET identity is rejected, ' + token, async () => {
   const info = { active: true, sub: 'A', exp: Math.floor(Date.now() / 1000) + 300, realm_access: { roles: ['configured-service-role'] } };
   if (token === 'not-active') info.active = false;
