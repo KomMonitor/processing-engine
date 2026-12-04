@@ -1,9 +1,9 @@
-# Feste Produceridentität und interner Authtransport
+# Fixed producer identity and internal authentication transport
 
-Private Ergebniswrites benötigen zusätzlich PRIVATE_RESULT_PRODUCER_ISSUER als festen serverseitigen erwarteten Issuer. Der Vergleich mit der authentisierten Introspektionsantwort bleibt exakt. Fehlende oder ungültige Konfiguration schließt mit 503 vor dem privaten PUT.
+Private result writes require `PRIVATE_RESULT_PRODUCER_ISSUER` to specify the issuer expected by the server. It must match the issuer in the authenticated introspection response exactly. Missing or invalid configuration returns HTTP 503 before the private PUT.
 
-In einer Beispielkonfiguration ist der öffentliche Issuer http://localhost:28080/realms/kommonitor. Der interne HTTPtransport verwendet KEYCLOAK_AUTH_SERVER_URL=http://auth:8080/ und KEYCLOAK_REALM=kommonitor. Tokenbezug und Introspektion verwenden ausschließlich diese interne Transportkonfiguration. Die Issueradresse wird nicht für HTTPaufrufe verwendet.
+For example, the public issuer can be `http://localhost:28080/realms/kommonitor` while the internal transport uses `KEYCLOAK_AUTH_SERVER_URL=http://auth:8080/` and `KEYCLOAK_REALM=kommonitor`. Token acquisition and introspection use only the internal transport configuration. The public issuer URL is never used for HTTP requests.
 
-PRIVATE_RESULT_PRODUCER_ISSUER muss eine kanonische absolute HTTP-/HTTPS-URL ohne Zugangsdaten, Query, Fragment oder abschließenden Schrägstrich sein. Ihr Pfad endet exakt mit /realms/ und der URLkodierten Kennung aus KEYCLOAK_REALM. Es erfolgt keine stillschweigende Issuernormalisierung. Ein gegebenenfalls vorhandener öffentlicher Pfadpräfix darf vom internen Transportpräfix abweichen. Die Konfiguration kommt niemals aus Request-, Job- oder Queuedaten.
+`PRIVATE_RESULT_PRODUCER_ISSUER` must be a canonical absolute HTTP or HTTPS URL without credentials, a query, a fragment or a trailing slash. Its path must end with `/realms/` followed by the URL-encoded value of `KEYCLOAK_REALM`. The service does not silently normalize the issuer. A public path prefix may differ from the internal transport prefix. Request, job and queue data cannot supply this configuration.
 
-Die bisherigen festen Client-/Subjekt-/Audience-/Rollen-/Zeitbindungen und die getrennte private Secretdatei bleiben erforderlich. Normale persönliche oder begrenzte technische Fachauthorization bleibt unverändert. Keine eigenen Schlüssel oder neuen Abhängigkeiten.
+The existing fixed client, subject, audience, role and time constraints still apply, as does the separate private secret file. Authorization for ordinary user requests and for limited technical accounts follows the existing rules. No additional keys or dependencies are required.

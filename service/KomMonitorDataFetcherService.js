@@ -205,7 +205,7 @@ exports.fetchAvailableSpatialUnits = async function(base, date, context) {
   for (const unit of metadata) units.set(unit, await exports.fetchSpatialUnitById(base, unit.spatialUnitId, date, context));
   return units;
 };
-// V6 names are unique only within a mandant. An exact resource ID takes priority.
+// V6 names are unique only within a tenant. An exact resource ID takes priority.
 function resolveSpatialUnit(metadata, selector) {
   if (!Array.isArray(metadata) || typeof selector !== 'string' || !selector) throw contexts.failure(403, 'Target spatial unit unavailable');
   const ids = new Set();

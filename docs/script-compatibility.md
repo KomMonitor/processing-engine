@@ -1,61 +1,25 @@
-# Kompatibilität vorhandener freigegebener Skripte
+# Compatibility with existing approved scripts
 
-Der Worker führt die unveränderten Beispielskripte Versiegelungsgrad-nach-RNK,
-Corona Anzahl-kumuliert und Corona Anzahl-kumuliert_Alterskohorten über die
-bestehende Digestbindung und persönliche DM-Lesebrücke aus.
+The worker runs the unchanged `Versiegelungsgrad-nach-RNK`, Corona `Anzahl-kumuliert` and Corona `Anzahl-kumuliert_Alterskohorten` example scripts using the existing digest checks and the bridge for reading Data Management with the user's credentials.
 
-## Unveränderte RNK-Bytes
+## Running the original RNK script
 
-Der ungenutzte Import von fs im RNK-Skript löst im Worker ausschließlich auf ein
-inertes Objekt auf. Dieses stellt keine Dateisystemmethoden bereit. Jeder
-Eigenschaftszugriff wirft einen Fehler und invalidiert zusätzlich die private
-Herkunftserfassung im Elternprozess. Auch ein abgefangener Zugriffsfehler erlaubt
-damit keine private Persistierung. fs und node:fs bezeichnen dasselbe inerte
-Objekt. Andere Dateisystemmodule bleiben unzulässig.
+The RNK script's unused `fs` import resolves to an inert object in the worker. It exposes no filesystem methods. Any property access throws an error and invalidates private-result provenance tracking in the parent process. Even if the script catches the error, it cannot persist a private result. Both `fs` and `node:fs` resolve to the same object. Other filesystem modules remain prohibited.
 
-Die Skriptdateien werden weder bereinigt noch vor der Ausführung umgeschrieben.
-Bereits hochgeladene unveränderte Bytes benötigen deshalb keinen neuen Upload und
-keinen neuen Digest. Ihr tatsächlicher SHA256 muss weiterhin unter derselben
-Skript-ID in PE_ALLOWED_SCRIPT_DIGESTS ausdrücklich freigegeben sein. Private
-Zielbindungen behalten ihre zusätzliche Skript-ID- und Digestprüfung. Eine
-Byteänderung erfordert weiterhin eine neue ausdrückliche Freigabe. Die folgenden
-Hashes beschreiben die mit diesem Stand getesteten Repositorydateien, sie sind
-keine automatische Freigabe hochgeladener Inhalte.
+The worker does not sanitize or rewrite scripts before execution. Previously uploaded, unchanged scripts therefore require neither a new upload nor a new digest. Their actual SHA-256 must still be explicitly approved for the same script ID in `PE_ALLOWED_SCRIPT_DIGESTS`. Private target bindings also check the script ID and digest. Changing any bytes requires new explicit approval. The following SHA-256 digests identify the repository files tested with this version. They do not automatically authorize uploaded content.
 
-- RNK 0c84ef3bc4a522a55951b78b55ec5a240f15bc21d66e3dc52189b4c672f5cc0d
-- Anzahl-kumuliert a167b60d9e8b5e32cf0a9b23aa88f42328276424e2ea05906a823bdfd87cfa47
-- Alterskohorten 90915172ea60c5fb107b73ed440ed50a0bb695ccb78b62dd08a901fd2161cc98
+- RNK: `0c84ef3bc4a522a55951b78b55ec5a240f15bc21d66e3dc52189b4c672f5cc0d`
+- Anzahl-kumuliert: `a167b60d9e8b5e32cf0a9b23aa88f42328276424e2ea05906a823bdfd87cfa47`
+- Alterskohorten: `90915172ea60c5fb107b73ed440ed50a0bb695ccb78b62dd08a901fd2161cc98`
 
-## Persönlicher unbefristeter Georessourcenabruf
+## Reading georesources without a date filter as the current user
 
-Die axios-Lesebrücke akzeptiert zusätzlich genau den Pfad
-/georesources/(resourceId)/allFeatures an der konfigurierten GET-Quelle.
-Der vom Corona-Bestand verwendete Variablenname KOMMONITOR_DATA_MANAGEMENT_URL
-wird im Worker auf dieselbe KOMMONITOR_DATA_MANAGEMENT_URL_GET-Quelle gesetzt.
-Die Parent-CRUD-Adresse wird dabei nicht übernommen. Der Worker erhält keine
-Zugangswerte. Der Elternprozess liest mit dem aktuellen persönlichen Bearer über
-den vorhandenen DM-Read, einschließlich bestehender URL-, Query-, Herkunfts- und
-Weiterleitungsgrenzen. Exportpfade und beliebige Folgerouten werden nicht erlaubt.
+The axios read bridge also accepts the exact path `/georesources/(resourceId)/allFeatures` on the configured GET source. In the worker, `KOMMONITOR_DATA_MANAGEMENT_URL`, used by the existing Corona scripts, points to the same source as `KOMMONITOR_DATA_MANAGEMENT_URL_GET`. The worker receives neither the parent's CRUD address nor credentials. The parent reads Data Management with the current user's bearer token, subject to the existing URL, query, origin and redirect restrictions. Export paths and arbitrary subpaths are prohibited.
 
-Die Antwort wird als FeatureCollection erfasst. Alle an das Skript gelieferten
-Features einschließlich ihrer tatsächlichen Record-IDs und Gültigkeitsgrenzen
-gehen in die bestehende Herkunftserfassung ein. Diese konservative Erfassung
-umfasst auch später im Skript herausgefilterte Features. Mehrere Gültigkeitsrecords
-derselben Feature-ID bleiben eigenständige Beiträge. Der bestehende Modus UNDATED
-verwendet date null, geometryDate null und bei Georessourcen leere valueTimes.
-Unbegrenzte Gültigkeitsgrenzen bleiben null. Es wird kein künstliches Datum erzeugt.
+The response is captured as a FeatureCollection. Provenance tracking includes every feature delivered to the script with its actual record ID and validity bounds, even if the script later filters it out. Multiple validity records for the same feature ID remain separate contributions. The existing `UNDATED` mode uses null for both `date` and `geometryDate` and an empty `valueTimes` for georesources. Open-ended validity bounds remain null. The worker does not synthesize a date.
 
-Die vorhandene Revalidierung läuft vor Persistierung und erneut bei Jobabruf mit
-dem aktuellen persönlichen Kontext. Entzogene Rechte, entfernte Features und
-ersetzte Records oder Gültigkeitsgrenzen sperren das Ergebnis. Zusätzliche
-Freigaben lassen die ursprünglich verwendeten Beiträge bestehen.
+The service revalidates the sources in the current user's context before persisting a result and again when the job is retrieved. Revoked access, removed features, replaced records or changed validity bounds block the result. Additional grants preserve the contributions originally used.
 
-## Prüfgrenze
+## Test coverage
 
-Die Tests laden die drei tatsächlichen Maintainer-Beispieldateien unverändert in
-den vorhandenen Worker. Synthetische RNK-Polygone ergeben 30 Prozent, synthetische
-Corona-Punkte ergeben zwei kumulierte Fälle und einen Fall in der Alterskohorte.
-Die private PUT-Herkunft wird gegen die vorhandenen gemeinsamen Schemas geprüft.
-Weitere Tests prüfen Rechte- und Recordentzug, mehrere Gültigkeitsrecords,
-Akteurgrenzen, Digestbindung, zusätzliche Freigaben, unzulässige URL-Folgerouten
-und abgefangene Dateisystemversuche.
+The tests load the three original maintainer example files into the existing worker without modification. Synthetic RNK polygons produce 30 percent. Synthetic Corona points produce two cumulative cases and one case in the age cohort. The tests validate private PUT provenance against the existing shared schemas. Further tests cover revoked access and removed records, multiple validity records, isolation between actors, digest checks, additional grants, prohibited URL subpaths and filesystem access errors caught by a script.
