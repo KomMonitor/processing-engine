@@ -1,0 +1,754 @@
+{
+  "PrivateResultWriteInput": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "version",
+      "policy",
+      "executionId",
+      "executionType",
+      "actorSubject",
+      "producerId",
+      "targetSpatialUnitId",
+      "expectedGeneration",
+      "writeId",
+      "outputDigest",
+      "codeBindings",
+      "targetTimes"
+    ],
+    "properties": {
+      "version": {
+        "type": "integer",
+        "enum": [
+          1
+        ]
+      },
+      "policy": {
+        "type": "string",
+        "enum": [
+          "PRIVATE_SOURCE_BOUND"
+        ]
+      },
+      "executionId": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 255
+      },
+      "executionType": {
+        "type": "string",
+        "enum": [
+          "PERSONAL",
+          "TECHNICAL"
+        ]
+      },
+      "actorSubject": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 255
+      },
+      "producerId": {
+        "type": "string",
+        "enum": [
+          "kommonitor-private-result-pe",
+          "kommonitor-private-result-pa"
+        ]
+      },
+      "targetSpatialUnitId": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 255
+      },
+      "expectedGeneration": {
+        "type": "integer",
+        "format": "int64",
+        "minimum": 0,
+        "maximum": 9223372036854776000
+      },
+      "writeId": {
+        "type": "string",
+        "format": "uuid"
+      },
+      "outputDigest": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{64}$",
+        "minLength": 64,
+        "maxLength": 64
+      },
+      "codeBindings": {
+        "type": "array",
+        "items": {
+          "$ref": "#/components/schemas/PrivateResultCodeBindingInput"
+        },
+        "minItems": 1,
+        "uniqueItems": true
+      },
+      "targetTimes": {
+        "type": "array",
+        "items": {
+          "$ref": "#/components/schemas/PrivateResultTargetTimeInput"
+        },
+        "maxItems": 256
+      }
+    },
+    "description": "Version 1 trusted private-result provenance. Optional only for unmarked legacy imports. Mandatory together with the independently validated producer header for marked joins and every private PA/PE result. actorSubject must equal the validated normal bearer sub; producerId must equal the independently allowed producer client. Target level must equal resolveSpatialUnitForImport(applicableSpatialUnit). expectedGeneration=0 only after server proof of a wholly new join. Retry with same producer/writeId and different body is 409. This schema is transport only, not activated product support.",
+    "x-wire-limits": {
+      "maxUtf8Bytes": 8388608,
+      "maxSourceReads": 256,
+      "maxUsedRecords": 100000,
+      "maxTargetTimes": 256
+    },
+    "x-output-digest": {
+      "algorithm": "SHA-256",
+      "canonicalization": "RFC8785",
+      "input": "{\"indicatorId\": path indicatorId, \"targetSpatialUnitId\": resolved target ID, \"indicatorData\": entire IndicatorPUT JSON object with only privateResult removed}",
+      "encoding": "UTF-8, no BOM, no newline; lowercase hexadecimal; preserve all body fields and array order, no defaults, coercion, timestamp rewriting or value omission",
+      "vectors": {
+        "$ref": "./private-result-wire-v1.json#/outputDigestVectors"
+      }
+    },
+    "x-shared-wire-examples": {
+      "$ref": "./private-result-wire-v1.json"
+    }
+  },
+  "PrivateResultTargetTimeInput": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "timestamp",
+      "sources"
+    ],
+    "properties": {
+      "timestamp": {
+        "type": "string",
+        "format": "date"
+      },
+      "sources": {
+        "type": "array",
+        "items": {
+          "$ref": "#/components/schemas/PrivateResultSourceInput"
+        },
+        "maxItems": 256
+      }
+    },
+    "description": "Exactly one entry for every actually written valueMapping.timestamp, using its existing ISO date type. Complete inputs for that time; an explicitly captured empty inputs list is allowed. No duplicate or unwritten target timestamp. Global per-PUT limits apply across all times."
+  },
+  "PrivateResultSourceInput": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "resourceType",
+      "resourceId",
+      "sourceJoinId",
+      "spatialUnitId",
+      "readMode",
+      "date",
+      "selector",
+      "usedRecords",
+      "privateResultGeneration",
+      "privateResultRevision"
+    ],
+    "properties": {
+      "resourceType": {
+        "type": "string",
+        "enum": [
+          "INDICATOR",
+          "SPATIAL_UNIT",
+          "GEORESOURCE",
+          "PROCESS_SCRIPT"
+        ]
+      },
+      "resourceId": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 255
+      },
+      "sourceJoinId": {
+        "type": "string",
+        "nullable": true,
+        "minLength": 1,
+        "maxLength": 255
+      },
+      "spatialUnitId": {
+        "type": "string",
+        "nullable": true,
+        "minLength": 1,
+        "maxLength": 255
+      },
+      "readMode": {
+        "type": "string",
+        "enum": [
+          "DATED",
+          "UNDATED"
+        ]
+      },
+      "date": {
+        "type": "object",
+        "nullable": true,
+        "additionalProperties": false,
+        "required": [
+          "year",
+          "month",
+          "day"
+        ],
+        "properties": {
+          "year": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9999
+          },
+          "month": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 12
+          },
+          "day": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 31
+          }
+        }
+      },
+      "selector": {
+        "$ref": "#/components/schemas/PrivateResultSelectorInput"
+      },
+      "usedRecords": {
+        "type": "array",
+        "items": {
+          "$ref": "#/components/schemas/PrivateResultUsedRecordInput"
+        },
+        "maxItems": 100000
+      },
+      "privateResultGeneration": {
+        "type": "integer",
+        "format": "int64",
+        "minimum": 1,
+        "nullable": true
+      },
+      "privateResultRevision": {
+        "type": "string",
+        "format": "uuid",
+        "nullable": true
+      }
+    },
+    "description": "One actually performed input read, including an explicitly captured empty usedRecords list. INDICATOR requires actual sourceJoinId and spatialUnitId; linked GEORESOURCE binds its actual spatialUnitId. Other absent join/level bindings are null. DATED requires original date components, UNDATED requires date=null. Derived indicator reads bind both returned origin headers, otherwise both are null. Historical revision is retained even if the source later recomputes. No source values, URLs, tokens or grants. RESOURCE also permits actually used non-feature metadata reads, always UNDATED with an explicit empty usedRecords list; resource/actual join bindings remain mandatory.",
+    "not": {
+      "anyOf": [
+        {
+          "properties": {
+            "readMode": {
+              "type": "string",
+              "enum": [
+                "DATED"
+              ]
+            },
+            "date": {
+              "type": "object",
+              "nullable": true,
+              "enum": [
+                null
+              ]
+            }
+          }
+        },
+        {
+          "properties": {
+            "readMode": {
+              "type": "string",
+              "enum": [
+                "UNDATED"
+              ]
+            },
+            "date": {
+              "type": "object"
+            }
+          }
+        },
+        {
+          "properties": {
+            "resourceType": {
+              "type": "string",
+              "enum": [
+                "INDICATOR"
+              ]
+            },
+            "sourceJoinId": {
+              "type": "string",
+              "nullable": true,
+              "enum": [
+                null
+              ]
+            }
+          }
+        },
+        {
+          "properties": {
+            "resourceType": {
+              "type": "string",
+              "enum": [
+                "INDICATOR",
+                "SPATIAL_UNIT"
+              ]
+            },
+            "spatialUnitId": {
+              "type": "string",
+              "nullable": true,
+              "enum": [
+                null
+              ]
+            }
+          }
+        },
+        {
+          "properties": {
+            "resourceType": {
+              "type": "string",
+              "enum": [
+                "SPATIAL_UNIT",
+                "GEORESOURCE",
+                "PROCESS_SCRIPT"
+              ]
+            },
+            "sourceJoinId": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "properties": {
+            "resourceType": {
+              "type": "string",
+              "enum": [
+                "PROCESS_SCRIPT"
+              ]
+            },
+            "spatialUnitId": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "properties": {
+            "resourceType": {
+              "type": "string",
+              "enum": [
+                "PROCESS_SCRIPT"
+              ]
+            },
+            "readMode": {
+              "type": "string",
+              "enum": [
+                "DATED"
+              ]
+            }
+          }
+        },
+        {
+          "properties": {
+            "resourceType": {
+              "type": "string",
+              "enum": [
+                "PROCESS_SCRIPT"
+              ]
+            },
+            "selector": {
+              "properties": {
+                "type": {
+                  "not": {
+                    "type": "string",
+                    "enum": [
+                      "RESOURCE"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "properties": {
+            "readMode": {
+              "type": "string",
+              "enum": [
+                "DATED"
+              ]
+            },
+            "selector": {
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "SINGLE_FEATURE",
+                    "SINGLE_FEATURE_RECORD",
+                    "RESOURCE"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        {
+          "properties": {
+            "privateResultGeneration": {
+              "type": "integer",
+              "nullable": true,
+              "enum": [
+                null
+              ]
+            },
+            "privateResultRevision": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "properties": {
+            "privateResultGeneration": {
+              "type": "integer"
+            },
+            "privateResultRevision": {
+              "type": "string",
+              "nullable": true,
+              "enum": [
+                null
+              ]
+            }
+          }
+        },
+        {
+          "properties": {
+            "resourceType": {
+              "type": "string",
+              "enum": [
+                "SPATIAL_UNIT",
+                "GEORESOURCE",
+                "PROCESS_SCRIPT"
+              ]
+            },
+            "privateResultGeneration": {
+              "type": "integer"
+            }
+          }
+        },
+        {
+          "properties": {
+            "selector": {
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "RESOURCE"
+                  ]
+                }
+              }
+            },
+            "usedRecords": {
+              "minItems": 1
+            }
+          }
+        }
+      ]
+    }
+  },
+  "PrivateResultUsedRecordInput": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "featureId",
+      "recordId",
+      "validStartDate",
+      "validEndDate",
+      "geometryDate",
+      "valueTimes"
+    ],
+    "properties": {
+      "featureId": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 255
+      },
+      "recordId": {
+        "type": "string",
+        "nullable": true,
+        "minLength": 1,
+        "maxLength": 255
+      },
+      "validStartDate": {
+        "type": "string",
+        "nullable": true,
+        "format": "date"
+      },
+      "validEndDate": {
+        "type": "string",
+        "nullable": true,
+        "format": "date"
+      },
+      "geometryDate": {
+        "type": "string",
+        "nullable": true,
+        "format": "date"
+      },
+      "valueTimes": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "format": "date"
+        },
+        "uniqueItems": true
+      }
+    },
+    "description": "Actual used contribution, no source values. featureId is the existing business ID. recordId is the real record key if present, otherwise null; never invent per-cell IDs. Validity and geometry reference dates preserve the actual read, null only when absent. valueTimes lists all actually used value dates; empty for geometry-only reads. Actual interval/date consistency is checked by Data Management."
+  },
+  "PrivateResultCodeBindingInput": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "resourceId",
+      "sha256"
+    ],
+    "properties": {
+      "resourceId": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 255
+      },
+      "sha256": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{64}$",
+        "minLength": 64,
+        "maxLength": 64
+      }
+    },
+    "description": "Existing process/script ID and SHA256 of actually executed, server-approved bytes. Never caller code approval."
+  },
+  "PrivateResultDateInput": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "year",
+      "month",
+      "day"
+    ],
+    "properties": {
+      "year": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 9999
+      },
+      "month": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 12
+      },
+      "day": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 31
+      }
+    },
+    "description": "Original DATED path components. Must form a real calendar date; no defaulting or date truncation."
+  },
+  "PrivateResultSelectorInput": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "type",
+      "parameters"
+    ],
+    "properties": {
+      "type": {
+        "type": "string",
+        "enum": [
+          "FEATURE_COLLECTION",
+          "VALUES_WITHOUT_GEOMETRY",
+          "SINGLE_FEATURE",
+          "SINGLE_FEATURE_RECORD",
+          "RESOURCE"
+        ]
+      },
+      "parameters": {
+        "$ref": "#/components/schemas/PrivateResultQueryParametersInput"
+      }
+    },
+    "description": "Closed v1 read selector. Collection/values have no feature identifiers; SINGLE_FEATURE requires featureId; SINGLE_FEATURE_RECORD requires both featureId and featureRecordId. RESOURCE is the exact non-feature script/metadata read, with empty parameters and usedRecords. These cross-field checks are mandatory before write in Data Management.",
+    "not": {
+      "anyOf": [
+        {
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "FEATURE_COLLECTION",
+                "VALUES_WITHOUT_GEOMETRY",
+                "RESOURCE"
+              ]
+            },
+            "parameters": {
+              "anyOf": [
+                {
+                  "required": [
+                    "featureId"
+                  ]
+                },
+                {
+                  "required": [
+                    "featureRecordId"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "VALUES_WITHOUT_GEOMETRY",
+                "RESOURCE"
+              ]
+            },
+            "parameters": {
+              "required": [
+                "simplifyGeometries"
+              ]
+            }
+          }
+        },
+        {
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "FEATURE_COLLECTION",
+                "SINGLE_FEATURE",
+                "SINGLE_FEATURE_RECORD"
+              ]
+            },
+            "parameters": {
+              "not": {
+                "required": [
+                  "simplifyGeometries"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "SINGLE_FEATURE",
+                "SINGLE_FEATURE_RECORD"
+              ]
+            },
+            "parameters": {
+              "not": {
+                "required": [
+                  "featureId"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "SINGLE_FEATURE"
+              ]
+            },
+            "parameters": {
+              "required": [
+                "featureRecordId"
+              ]
+            }
+          }
+        },
+        {
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "SINGLE_FEATURE_RECORD"
+              ]
+            },
+            "parameters": {
+              "not": {
+                "required": [
+                  "featureRecordId"
+                ]
+              }
+            }
+          }
+        }
+      ]
+    }
+  },
+  "PrivateResultQueryParametersInput": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [],
+    "properties": {
+      "simplifyGeometries": {
+        "type": "string",
+        "enum": [
+          "original",
+          "weak",
+          "medium",
+          "strong"
+        ]
+      },
+      "featureId": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 255
+      },
+      "featureRecordId": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 255
+      }
+    },
+    "description": "Only normalized parameters of existing DM feature/value routes. Effective geometry simplification is explicit for feature routes. No URL, SQL, credential, grant or arbitrary query map.",
+    "x-class-extra-annotation": "@com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)"
+  },
+  "PrivateResultError": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "code",
+      "message"
+    ],
+    "properties": {
+      "code": {
+        "type": "string",
+        "enum": [
+          "INVALID_PRIVATE_RESULT",
+          "UNAUTHORIZED",
+          "FORBIDDEN",
+          "NOT_FOUND",
+          "CONFLICT",
+          "PAYLOAD_TOO_LARGE",
+          "WRITE_FAILED",
+          "VALIDATION_UNAVAILABLE"
+        ]
+      },
+      "message": {
+        "type": "string",
+        "enum": [
+          "Invalid private-result wire contract or digest.",
+          "Authentication required or invalid.",
+          "Private-result write forbidden.",
+          "Resource not available.",
+          "Private-result target or generation conflict.",
+          "Private-result wire limits exceeded.",
+          "Private-result write failed; target remains closed.",
+          "Private-result validation unavailable; no activation."
+        ]
+      }
+    },
+    "description": "Safe generic error only. Never include source IDs, payload fragments, token/producer headers or DB details. Closed reads all use the identical 404 envelope."
+  }
+}

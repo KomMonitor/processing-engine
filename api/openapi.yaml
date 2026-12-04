@@ -19,6 +19,8 @@ servers:
 tags:
 - name: script-engine
   description: Execute scripts
+security:
+- bearerAuth: []
 paths:
   /script-engine/customizableIndicatorComputation:
     get:
@@ -225,6 +227,11 @@ paths:
           content: {}
       x-swagger-router-controller: ScriptEngine
 components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: Active server-introspected token with subject, expiry and the configured service role. Jobs and outputs are restricted to their server-bound owner and currently readable source contributions.
   schemas:
     CustomizableIndicatorComputationInputType:
       required:
@@ -603,7 +610,7 @@ components:
           type: string
   responses:
     UnauthorizedError:
-      description: API key is missing or invalid
+      description: Active Bearer authentication is missing, invalid or expired
       headers:
         WWW_Authenticate:
           style: simple
