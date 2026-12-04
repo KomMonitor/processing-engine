@@ -30,7 +30,7 @@ exports.open = async function(code, scriptId, principal) {
   const env = { NODE_ENV: 'production', DISABLE_LOGS: 'true',
     KOMMONITOR_DATA_MANAGEMENT_URL: process.env.KOMMONITOR_DATA_MANAGEMENT_URL_GET || '',
     KOMMONITOR_DATA_MANAGEMENT_URL_GET: process.env.KOMMONITOR_DATA_MANAGEMENT_URL_GET || '' };
-  for (const name of ['FEATURE_ID_PROPERTY_NAME', 'FEATURE_NAME_PROPERTY_NAME']) if (process.env[name]) env[name] = process.env[name];
+  for (const name of ['FEATURE_ID_PROPERTY_NAME', 'FEATURE_NAME_PROPERTY_NAME', 'OPEN_ROUTE_SERVICE_URL']) if (process.env[name]) env[name] = process.env[name];
   const child = fork(path.join(__dirname, 'ScriptWorkerService.js'), [filename], {
     cwd: progress.directory(job), env, serialization: 'advanced', stdio: ['ignore', 'ignore', 'ignore', 'ipc']
   });
@@ -71,7 +71,8 @@ exports.open = async function(code, scriptId, principal) {
         }, true);
         send({ kind: 'readResult', id: message.id, value });
       } catch (_) {
-        contexts.withExecution(job, principal, () => contexts.invalidate());
+        try { contexts.withExecution(job, principal, () => contexts.invalidate()); }
+        catch (_) { /* Closed execution cannot publish further results. */ }
         send({ kind: 'readResult', id: message.id, error: 'Script data request failed' });
       }
       return;
