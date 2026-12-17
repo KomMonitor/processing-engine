@@ -214,7 +214,7 @@ async function buildAndExecutePutRequest(baseUrlPath, targetIndicatorMetadata, t
     .then(response => {
       // response.data should be the respective GeoJSON as String
       KmHelper.log("Received response code " + response.status);
-      if (response.status == 200){
+      if (response.status == 200 || response.status == 201){
         var resultObject = {};
         // resultObject.indicatorId = targetIndicatorId;
         // resultObject.indicatorName = targetIndicatorName;

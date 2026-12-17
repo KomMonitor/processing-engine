@@ -6,6 +6,7 @@
   "scripts": {
     "prestart": "jsdoc -c jsdoc.json",
     "start": "node index.js",
+    "test": "node --test",
     "release": "release-it"
   },
   "repository": {
