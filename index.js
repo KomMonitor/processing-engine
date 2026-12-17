@@ -2,7 +2,7 @@
 
 require('dotenv').config();
 
-if(JSON.parse(process.env.DISABLE_LOGS)){
+if(process.env.DISABLE_LOGS === "true"){
   console.log = function(){};
 }
 
